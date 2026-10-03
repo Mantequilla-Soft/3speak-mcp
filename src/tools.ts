@@ -10,7 +10,7 @@ import { log } from "./log.js";
 import { accountPosts, getComments, getPost } from "./posts.js";
 import { registerChainTools } from "./tools-chain.js";
 import { UserError, resolveRange, timeRangeSchema } from "./timerange.js";
-import { METRICS, WINDOWS, creatorPostStats, hours, rankings, topics, windowStart, type CreatorPostStats, type Metric } from "./rankings.js";
+import { METRICS, WINDOWS, creatorPostStats, hours, rankings, rankingsFor, topics, windowStart, type CreatorPostStats, type Metric } from "./rankings.js";
 import {
   channelCounts,
   channelUrl,
@@ -408,6 +408,7 @@ export function buildServer(opts: { loginUrl: boolean }): McpServer {
         topic: z.string().max(40).optional().describe("Only one topic, e.g. gaming, music, tech-science, crypto-finance, food, travel"),
         limit: z.number().int().min(1).max(50).optional().describe("How many creators, 1 to 50 (default 10; max 10 with post_stats)"),
         post_stats: z.boolean().optional().describe("Add comments, votes and rewards of each creator's videos in the window"),
+        accounts: z.array(z.string().max(20)).max(200).optional().describe("Only these creators: returns their rank and numbers (unranked ones listed separately)"),
       },
       annotations: { ...ro, title: "3Speak creator rankings" },
       _meta: { securitySchemes: PUBLIC },
@@ -420,7 +421,9 @@ export function buildServer(opts: { loginUrl: boolean }): McpServer {
         if (!known.includes(args.topic)) return errorResult(`Unknown topic "${args.topic}". Topics: ${known.join(", ")}`);
       }
       const limit = Math.min(args.limit ?? 10, args.post_stats ? 10 : 50);
-      const r = await rankings({ metric, window, topic: args.topic, limit });
+      const wanted = (args.accounts ?? []).map((a) => normalizeAccountName(a)).filter((a): a is string => !!a);
+      const r = wanted.length ? await rankingsFor(wanted, { metric, window, topic: args.topic }) : await rankings({ metric, window, topic: args.topic, limit });
+      if (wanted.length && args.post_stats) r.entries = r.entries.slice(0, 20);
       const since = r.from ?? windowStart(window);
       const stats = args.post_stats ? await Promise.all(r.entries.map((e) => creatorPostStats(e.user, since).catch(() => null))) : [];
       const entries = r.entries.map((e, i) => ({
@@ -440,6 +443,7 @@ export function buildServer(opts: { loginUrl: boolean }): McpServer {
         ),
         r.watch_tracked_since && metric.includes("watch") ? `Watch time is tracked since ${r.watch_tracked_since}.` : "",
         args.post_stats ? "Rewards are the Hive post value in HBD (author + curators, pending included) of videos published in the window." : "",
+        "not_ranked" in r && (r as any).not_ranked.length ? `Not ranked in this window: ${(r as any).not_ranked.map((a: string) => "@" + a).join(", ")}` : "",
       ]);
       return { content: [{ type: "text", text }], structuredContent: { kind: "rankings", ...r, entries } };
     }),

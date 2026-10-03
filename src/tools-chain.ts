@@ -1,9 +1,9 @@
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
-import { accountActivity, accountOverview, follows, onboardedAccounts, proposalVoters, proposals, witnessRanking, witnessVoters } from "./chain.js";
+import { accountActivity, accountOverview, accountsOverview, followRelations, follows, onboardedAccounts, proposalVoters, proposals, witnessRanking, witnessVoters } from "./chain.js";
 import { accountCommunities, communityActivity, communityPosts, communitySubscribers, getCommunity, resolveCommunity, searchCommunities } from "./community.js";
-import { accountWallet, chainStats, compactOp, operationsInRange, richList, summarizeOps, type Granularity } from "./haf.js";
+import { accountsIn, accountWallet, buildFilter, chainStats, compactOp, groupOps, operationsInRange, perListedAccount, richList, sortOps, summarizeOps, type Granularity, type SmartFilter } from "./haf.js";
 import { normalizeAccountName } from "./hive.js";
 import { resolveRange, timeRangeSchema, type TimeRangeInput } from "./timerange.js";
 
@@ -62,6 +62,58 @@ export function registerChainTools(server: McpServer, h: Helpers) {
       ]);
       return { content: [{ type: "text", text }], structuredContent: { kind: "hive_account", ...a } };
     }),
+  );
+
+  server.registerTool(
+    "accounts_overview",
+    {
+      title: "Many Hive accounts at once",
+      description:
+        "Key facts for up to 500 Hive accounts in ONE call (use this instead of calling hive_account per account): created date, recovery account, own and effective Hive Power, HIVE/HBD balances, HBD savings, post count, last post/vote, days since active, power-down, proxy. Filters: min_hp/max_hp, created_after/created_before, active_within_days, inactive_for_days. Sort by hp, created, last_active, posts, hive, hbd or name. Totals over the matched accounts included.",
+      inputSchema: {
+        accounts: z.array(z.string().max(20)).min(1).max(500).describe("Hive usernames"),
+        min_hp: z.number().min(0).optional().describe("Only accounts with at least this own HP"),
+        max_hp: z.number().min(0).optional().describe("Only accounts with at most this own HP"),
+        created_after: z.string().max(30).optional().describe("Only accounts created on/after this UTC date"),
+        created_before: z.string().max(30).optional().describe("Only accounts created on/before this UTC date"),
+        active_within_days: z.number().min(0).optional().describe("Only accounts that posted or voted in the last N days"),
+        inactive_for_days: z.number().min(0).optional().describe("Only accounts with no post or vote for at least N days"),
+        sort: z.enum(["hp", "created", "last_active", "posts", "hive", "hbd", "name"]).optional().describe("Sort order (default hp)"),
+      },
+      annotations: { ...ro, title: "Many Hive accounts at once" },
+      _meta: META,
+    },
+    h.timed(
+      "accounts_overview",
+      async (args: { accounts: string[]; min_hp?: number; max_hp?: number; created_after?: string; created_before?: string; active_within_days?: number; inactive_for_days?: number; sort?: "hp" | "created" | "last_active" | "posts" | "hive" | "hbd" | "name" }) => {
+        const names = [...new Set(args.accounts.map((a) => normalizeAccountName(a)).filter((a): a is string => !!a))];
+        if (!names.length) return h.errorResult("No valid Hive usernames given.");
+        const day = (s: string | undefined, end: boolean) => (s ? resolveRange({ from: s, to: s }, 1, 1)[end ? "to" : "from"] : undefined);
+        const o = await accountsOverview(
+          names,
+          {
+            min_hp: args.min_hp,
+            max_hp: args.max_hp,
+            created_after: day(args.created_after, false),
+            created_before: day(args.created_before, true),
+            active_within_days: args.active_within_days,
+            inactive_for_days: args.inactive_for_days,
+          },
+          args.sort ?? "hp",
+        );
+        const text = lines([
+          `${o.matched} of ${o.requested} accounts match${o.missing.length ? ` (${o.missing.length} do not exist: ${o.missing.slice(0, 10).map((a) => "@" + a).join(", ")})` : ""}. Totals: ${n(o.totals.hp_own)} HP, ${n(o.totals.hive)} HIVE, ${n(o.totals.hbd)} HBD, ${n(o.totals.savings_hbd)} HBD in savings.`,
+          ...o.accounts
+            .slice(0, 60)
+            .map(
+              (a) =>
+                `@${a.name} · ${n(a.hp_own)} HP · ${n(a.hive)} HIVE · ${n(a.hbd + a.savings_hbd)} HBD · created ${date(a.created)} · ${n(a.posts)} posts · ${a.days_since_active == null ? "never active" : `active ${a.days_since_active}d ago`}${a.powering_down ? " · powering down" : ""}`,
+            ),
+          o.accounts.length > 60 ? `(${o.accounts.length - 60} more in the structured result)` : "",
+        ]);
+        return { content: [{ type: "text", text }], structuredContent: { kind: "accounts_overview", ...o } };
+      },
+    ),
   );
 
   server.registerTool(
@@ -155,19 +207,28 @@ export function registerChainTools(server: McpServer, h: Helpers) {
     "account_follows",
     {
       title: "Followers / following",
-      description: "Follower and following counts of a Hive account, plus the list of followers or of accounts it follows (up to 5000).",
+      description:
+        "Follower and following counts of a Hive account, plus a list: its followers, the accounts it follows, mutual follows, accounts it follows that do not follow back (not_following_back), or followers it does not follow back (fans).",
       inputSchema: {
         username,
-        type: z.enum(["followers", "following"]).optional().describe("followers (default) or following"),
+        type: z.enum(["followers", "following", "mutual", "not_following_back", "fans"]).optional().describe("followers (default), following, mutual, not_following_back or fans"),
         limit: z.number().int().min(1).max(5000).optional().describe("How many names to list (default 100)"),
       },
       annotations: { ...ro, title: "Followers / following" },
       _meta: META,
     },
-    h.timed("account_follows", async (args: { username?: string; type?: "followers" | "following"; limit?: number }, extra) => {
+    h.timed("account_follows", async (args: { username?: string; type?: "followers" | "following" | "mutual" | "not_following_back" | "fans"; limit?: number }, extra) => {
       const u = who(args, extra);
       if (typeof u !== "string") return u;
-      const f = await follows(u, args.type ?? "followers", args.limit ?? 100);
+      const type = args.type ?? "followers";
+      if (type === "mutual" || type === "not_following_back" || type === "fans") {
+        const r = await followRelations(u, type);
+        const label = { mutual: "Mutual follows", not_following_back: "Followed but not following back", fans: "Followers not followed back" }[type];
+        const shown = r.list.slice(0, args.limit ?? 100);
+        const text = lines([`@${u}: ${n(r.followers)} followers, ${n(r.following)} following.`, `${label}: ${n(r.count)}${shown.length < r.count ? ` (listing ${shown.length})` : ""}`, shown.map((x) => "@" + x).join(", ")]);
+        return { content: [{ type: "text", text }], structuredContent: { kind: "follows", ...r, list: shown } };
+      }
+      const f = await follows(u, type, args.limit ?? 100);
       const text = lines([
         `@${u}: ${n(f.followers)} followers, ${n(f.following)} following.`,
         `${f.type === "followers" ? "Followers" : "Following"} (${f.list.length} listed): ${f.list.slice(0, 100).map((x) => "@" + x).join(", ")}${f.list.length > 100 ? " … (rest in structured result)" : ""}`,
@@ -365,32 +426,67 @@ export function registerChainTools(server: McpServer, h: Helpers) {
     "hive_operations",
     {
       title: "Hive operations in a time range",
-      description: `Every Hive blockchain operation of given types in any period up to 31 days, chain-wide or only those involving one account, with totals per asset, unique accounts and top accounts. Examples: all power-ups today (transfer_to_vesting), new accounts and who created them (account_created), all delegations (delegate_vesting_shares), transfers, witness votes (account_witness_vote), proposal votes (update_proposal_votes), follows and other custom_json, rewards (author_reward, curation_reward), power-downs (fill_vesting_withdraw), HBD conversions. Busy types (vote, comment, custom_json) produce huge numbers: use hive_chain_stats for counts and keep ranges short here. ${RANGE_HELP}`,
+      description: `Every Hive blockchain operation of given types in any period up to 31 days, chain-wide or only those involving given accounts, with totals per asset, unique accounts and top accounts. To check many accounts at once (e.g. "which of these 3Speak creators powered up"), pass them all in "accounts" in ONE call: the result lists, per account, whether and how much (no need to call per account). Examples: all power-ups today (transfer_to_vesting), new accounts and who created them (account_created), all delegations (delegate_vesting_shares), transfers, witness votes (account_witness_vote), proposal votes (update_proposal_votes), follows and other custom_json, rewards (author_reward, curation_reward), power-downs (fill_vesting_withdraw), HBD conversions. Busy types (vote, comment, custom_json) produce huge numbers: use hive_chain_stats for counts and keep ranges short here. ${RANGE_HELP}`,
       inputSchema: {
         op_types: z.array(z.string().max(60)).min(1).max(10).describe('Operation type names, e.g. ["transfer_to_vesting"], ["account_created"], ["delegate_vesting_shares"]'),
         account: z.string().max(20).optional().describe("Only operations involving this account"),
+        accounts: z.array(z.string().max(20)).max(500).optional().describe("Only operations involving any of these accounts (up to 500); adds a per-account breakdown"),
+        exclude_accounts: z.array(z.string().max(20)).max(500).optional().describe("Leave out operations involving any of these accounts (e.g. exchanges, bots)"),
         ...timeRangeSchema,
-        max_ops: z.number().int().min(1).max(20000).optional().describe("Max operations to collect (default 5000)"),
-        list: z.number().int().min(0).max(200).optional().describe("How many single operations to list in the text (default 20, newest first)"),
+        min_amount: z.number().min(0).optional().describe("Only ops whose main amount (amount, vesting_shares as HP, reward...) is at least this"),
+        max_amount: z.number().min(0).optional().describe("Only ops whose main amount is at most this"),
+        asset: z.enum(["HIVE", "HBD", "HP"]).optional().describe("Only ops whose main amount is in this asset"),
+        where: z.record(z.string(), z.union([z.string(), z.number(), z.boolean()])).optional().describe('Exact matches on operation fields, e.g. {"to":"threespeak"}, {"id":"follow"} for custom_json, {"creator":"ecency"}, {"approve":true}'),
+        self: z.enum(["only", "exclude"]).optional().describe("only: from = to (e.g. power-ups to oneself); exclude: to someone else"),
+        text_contains: z.string().max(200).optional().describe("Case-insensitive text in memo, custom_json id/json, title or body"),
+        group_by: z.string().max(40).optional().describe('Group by any field with counts and amount sums, e.g. "to", "from", "creator", "delegatee", "id", "witness", or "json_action" (first element of custom_json json)'),
+        sort: z.enum(["newest", "oldest", "largest"]).optional().describe("Order of the listed operations (default newest)"),
+        max_ops: z.number().int().min(1).max(20000).optional().describe("Max operations to collect after filters (default 5000)"),
+        list: z.number().int().min(0).max(200).optional().describe("How many single operations to list in the text (default 20)"),
       },
       annotations: { ...ro, title: "Hive operations in a time range" },
       _meta: META,
     },
-    h.timed("hive_operations", async (args: { op_types: string[]; account?: string; max_ops?: number; list?: number } & TimeRangeInput) => {
-      const acct = args.account ? normalizeAccountName(args.account) : undefined;
-      if (args.account && !acct) return h.errorResult(`"${args.account}" is not a valid Hive username.`);
+    h.timed("hive_operations", async (args: { op_types: string[]; account?: string; accounts?: string[]; exclude_accounts?: string[]; max_ops?: number; list?: number; group_by?: string; sort?: "newest" | "oldest" | "largest" } & SmartFilter & TimeRangeInput) => {
+      const names = [...(args.account ? [args.account] : []), ...(args.accounts ?? [])];
+      const bad = names.filter((x) => !normalizeAccountName(x));
+      if (bad.length) return h.errorResult(`Not valid Hive usernames: ${bad.slice(0, 10).join(", ")}`);
+      const set = names.length ? new Set(names.map((x) => normalizeAccountName(x)!)) : undefined;
+      const acct = set && set.size === 1 ? [...set][0] : null;
       const range = resolveRange({ hours: 24, ...args }, 1, 31);
-      const r = await operationsInRange(args.op_types, range.from, range.to, args.max_ops ?? 5000, acct ?? undefined);
+      const excluded = new Set((args.exclude_accounts ?? []).map((x) => normalizeAccountName(x)).filter((x): x is string => !!x));
+      const smart = await buildFilter(args);
+      const filter = excluded.size
+        ? (o: Parameters<NonNullable<typeof smart>>[0]) => ![...accountsIn(o.value)].some((a) => excluded.has(a)) && (!smart || smart(o))
+        : smart;
+      const r = await operationsInRange(args.op_types, range.from, range.to, args.max_ops ?? 5000, set, filter);
       const s = await summarizeOps(r.ops);
-      const shown = [...r.ops].reverse().slice(0, args.list ?? 20).map(compactOp);
+      const grouped = args.group_by ? await groupOps(r.ops, args.group_by) : null;
+      const filters = [
+        args.min_amount != null ? `amount >= ${args.min_amount}` : "",
+        args.max_amount != null ? `amount <= ${args.max_amount}` : "",
+        args.asset ? `asset ${args.asset}` : "",
+        args.where ? Object.entries(args.where).map(([k, v]) => `${k}=${v}`).join(", ") : "",
+        args.self ? `self ${args.self}` : "",
+        args.text_contains ? `text "${args.text_contains}"` : "",
+        excluded.size ? `excluding ${excluded.size} accounts` : "",
+      ].filter(Boolean);
+      const per = set && set.size > 1 ? await perListedAccount(r.ops, set) : null;
+      const shown = (await sortOps(r.ops, args.sort ?? "newest")).slice(0, args.list ?? 20).map(compactOp);
       const text = lines([
-        `${args.op_types.join(", ")}${acct ? ` involving @${acct}` : ""}, ${range.label} (blocks ${r.from_block} to ${r.to_block}): ${n(s.count)} operations${r.truncated ? " (STOPPED at max_ops; the real number is higher: narrow the range or use hive_chain_stats)" : ""}, ${s.unique_accounts} accounts.`,
+        `${args.op_types.join(", ")}${acct ? ` involving @${acct}` : set ? ` involving any of ${set.size} given accounts` : ""}${filters.length ? ` [${filters.join("; ")}]` : ""}, ${range.label} (blocks ${r.from_block} to ${r.to_block}): ${n(s.count)} operations${r.truncated ? " (STOPPED at max_ops; the real number is higher: narrow the range or use hive_chain_stats)" : ""}, ${s.unique_accounts} accounts.`,
         Object.keys(s.totals).length ? `Totals: ${Object.entries(s.totals).map(([k, v]) => `${n(v as number)} ${k}`).join(", ")}` : "",
         Object.keys(s.per_type).length > 1 ? `Per type: ${Object.entries(s.per_type).map(([k, v]) => `${k} ${n(v)}`).join(", ")}` : "",
         s.top_accounts.length ? `Top accounts: ${s.top_accounts.slice(0, 10).map((a: any) => `@${a.account} (${Object.entries(a).filter(([k]) => !["account"].includes(k)).map(([k, v]) => `${k} ${n(v as number)}`).join(", ")})`).join("; ")}` : "",
-        shown.length ? `Newest ${shown.length}:\n${shown.map((o) => JSON.stringify(o)).join("\n")}` : "",
+        per
+          ? `Of the ${set!.size} given accounts, ${per.matched.length} appear:\n${per.matched
+              .map((m: any) => `@${m.account}: ${m.count} op${m.count === 1 ? "" : "s"} as ${m.roles.join("/") || "?"}${Object.entries(m).filter(([k]) => !["account", "count", "roles"].includes(k)).map(([k, v]) => `, ${n(v as number)} ${k}`).join("")}`)
+              .join("\n")}${per.not_matched.length ? `\nNo matching operations: ${per.not_matched.map((a) => "@" + a).join(", ")}` : ""}`
+          : "",
+        grouped ? `Grouped by ${grouped.field} (${grouped.groups} groups):\n${grouped.rows.slice(0, 25).map((g: any) => `${g.key}: ${g.count}${Object.entries(g).filter(([k]) => !["key", "count"].includes(k)).map(([k, v]) => `, ${n(v as number)} ${k}`).join("")}`).join("\n")}` : "",
+        shown.length ? `${args.sort === "largest" ? "Largest" : args.sort === "oldest" ? "Oldest" : "Newest"} ${shown.length}:\n${shown.map((o) => JSON.stringify(o)).join("\n")}` : "",
       ]);
-      return { content: [{ type: "text", text }], structuredContent: { kind: "operations", range: range.label, from_block: r.from_block, to_block: r.to_block, truncated: r.truncated, summary: s, operations: r.ops.slice(-2000).map(compactOp) } };
+      return { content: [{ type: "text", text }], structuredContent: { kind: "operations", range: range.label, filters, ...(per ? { per_account: per } : {}), ...(grouped ? { grouped } : {}), from_block: r.from_block, to_block: r.to_block, truncated: r.truncated, summary: s, operations: r.ops.slice(-2000).map(compactOp) } };
     }),
   );
 

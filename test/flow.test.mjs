@@ -316,3 +316,21 @@ test("Hive statistics tools answer (live)", async () => {
   assert.equal(comm.structuredContent.name, "hive-181335");
   assert.ok(comm.structuredContent.admins.length > 0 && comm.structuredContent.rules);
 });
+
+test("smart filters and batch tools (live)", async () => {
+  const big = await call(null, "hive_operations", { op_types: ["transfer_to_vesting"], days: 2, min_amount: 100, sort: "largest", list: 5 }, "/mcp");
+  assert.ok(!big.isError, text(big));
+  const amounts = big.structuredContent.operations.map((o) => parseFloat(String(o.amount)));
+  assert.ok(amounts.every((a) => a >= 100), "min_amount applied");
+  const grouped = await call(null, "hive_operations", { op_types: ["account_created"], days: 2, group_by: "creator", list: 0 }, "/mcp");
+  assert.equal(grouped.structuredContent.grouped.field, "creator");
+  const listed = await call(null, "hive_operations", { op_types: ["account_created"], days: 2, accounts: ["ecency", "nobody-zzz"], list: 0 }, "/mcp");
+  assert.ok(listed.structuredContent.per_account.not_matched.includes("nobody-zzz"));
+  const where = await call(null, "hive_operations", { op_types: ["account_created"], days: 2, where: { creator: "ecency" }, list: 0 }, "/mcp");
+  assert.ok(where.structuredContent.operations.every((o) => o.creator === "ecency"));
+  const many = await call(null, "accounts_overview", { accounts: ["tibfox", "threespeak", "zzqq-nosuchacct"], sort: "hp" }, "/mcp");
+  assert.equal(many.structuredContent.found, 2);
+  assert.deepEqual(many.structuredContent.missing, ["zzqq-nosuchacct"]);
+  const ranks = await call(null, "creator_rankings", { accounts: ["tibfox", "zzqq-nosuchacct"] }, "/mcp");
+  assert.ok(ranks.structuredContent.not_ranked.includes("zzqq-nosuchacct"));
+});

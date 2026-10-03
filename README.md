@@ -28,16 +28,21 @@ creator) and `creator_stats` (any period).
 Hive statistics (public, read-only; time-based ones take `from`/`to`, `days` or
 `hours`, so a specific day or any range works):
 
-- accounts: `hive_account`, `account_wallet` (incl. monthly balance history),
+- accounts: `hive_account`, `accounts_overview` (up to 500 accounts in one
+  call, with HP/creation/activity filters and sorting), `account_wallet` (incl. monthly balance history),
   `account_activity` (posts, comments, votes, follows, transfers, rewards,
   governance; daily series), `onboarded_accounts`, `account_follows`
 - communities: `hive_community` (rules, team, subscribers), `community_posts`,
   `community_activity`, `community_subscribers`, `search_communities`,
   `account_communities`
 - chain-wide: `hive_richlist`, `hive_operations` (every op of given types in a
-  range, e.g. today's power-ups or new accounts), `hive_chain_stats`
+  range, e.g. today's power-ups or new accounts; filters: `accounts` list with
+  per-account breakdown, `exclude_accounts`, `min_amount`/`max_amount`,
+  `asset`, `where` field matches, `self`, `text_contains`; `group_by` any
+  field; `sort` newest/oldest/largest), `hive_chain_stats`
   (daily/monthly/yearly op counts, transactions, new accounts, power-ups/downs,
-  transfer volume, HBD supply)
+  transfer volume, HBD supply); `account_follows` also gives mutual,
+  not_following_back and fans; `creator_rankings` takes an `accounts` list
 - governance: `dhf_proposals`, `proposal_voters`, `witnesses`, `witness_voters`
 
 Sources: classic node APIs (condenser, database, bridge) with failover, and the

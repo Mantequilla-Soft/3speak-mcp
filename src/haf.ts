@@ -31,7 +31,29 @@ export type OpRow = { timestamp: string; block: number; trx_id: string; type: st
  * those touching `account`), oldest first, up to `maxOps`. Walks the range in
  * 2000-block slices (the API limit), 4 slices at a time.
  */
-export async function operationsInRange(types: string[], from: Date, to: Date, maxOps: number, account?: string) {
+/** Every account name appearing as a string value in an operation (any field, nested). */
+export function accountsIn(v: unknown, out = new Set<string>()): Set<string> {
+  if (typeof v === "string") {
+    if (/^[a-z][a-z0-9.-]{2,15}$/.test(v)) out.add(v);
+  } else if (Array.isArray(v)) v.forEach((x) => accountsIn(x, out));
+  else if (v && typeof v === "object") {
+    for (const [k, x] of Object.entries(v)) {
+      if (k === "json") {
+        // custom_json payloads (follows, reblogs) name accounts inside a JSON string
+        try {
+          accountsIn(JSON.parse(String(x)), out);
+        } catch {
+          /* not JSON */
+        }
+      } else if (!["memo", "permlink", "parent_permlink", "body", "title", "json_metadata", "id"].includes(k)) accountsIn(x, out);
+    }
+  }
+  return out;
+}
+
+export type OpFilter = (o: OpRow) => boolean;
+
+export async function operationsInRange(types: string[], from: Date, to: Date, maxOps: number, accounts?: Set<string>, filter?: OpFilter) {
   const ids = await opTypeIds(types);
   const fromBlock = await blockAt(from);
   const toBlock = await blockAt(to);
@@ -54,8 +76,13 @@ export async function operationsInRange(types: string[], from: Date, to: Date, m
         const r = await haf<any>(`/hafah-api/operations?${q}`, 600_000);
         for (const o of r.ops || []) {
           const v = o.op?.value ?? {};
-          if (account && !JSON.stringify(v).includes(`"${account}"`)) continue;
-          rows.push({ timestamp: o.timestamp + "Z", block: o.block, trx_id: o.trx_id, type: String(o.op?.type || "").replace(/_operation$/, ""), value: v });
+          if (accounts?.size) {
+            const involved = accountsIn(v);
+            if (![...involved].some((a) => accounts.has(a))) continue;
+          }
+          const row: OpRow = { timestamp: o.timestamp + "Z", block: o.block, trx_id: o.trx_id, type: String(o.op?.type || "").replace(/_operation$/, ""), value: v };
+          if (filter && !filter(row)) continue;
+          rows.push(row);
         }
         if ((r.ops || []).length < 10000 || !r.next_operation_begin || r.next_block_range_begin > b) break;
         begin = r.next_operation_begin;
@@ -72,6 +99,32 @@ export async function operationsInRange(types: string[], from: Date, to: Date, m
 }
 
 const ACCOUNT_KEYS = ["from", "account", "voter", "author", "creator", "owner", "delegator", "curator", "producer", "follower"];
+
+/** For a list of accounts: which ones appear in the operations, with counts and amounts. */
+export async function perListedAccount(ops: OpRow[], accounts: Set<string>) {
+  const m = new Map<string, { count: number; sums: Record<string, number>; roles: Set<string> }>();
+  for (const o of ops) {
+    const amountField = ["amount", "vesting_shares", "reward", "hbd_payout", "hive_payout", "vesting_payout", "payment"].find((k) => o.value[k] && typeof o.value[k] === "object");
+    const amt = amountField ? naiAmount(o.value[amountField]) : null;
+    const value = amt ? (amt.symbol === "VESTS" ? await vestsToHp(amt.amount) : amt.amount) : 0;
+    const sym = amt ? (amt.symbol === "VESTS" ? "HP" : amt.symbol) : null;
+    for (const a of accountsIn(o.value)) {
+      if (!accounts.has(a)) continue;
+      const e = m.get(a) ?? { count: 0, sums: {}, roles: new Set<string>() };
+      e.count++;
+      for (const [k, x] of Object.entries(o.value)) if (x === a) e.roles.add(k);
+      if (sym) e.sums[sym] = (e.sums[sym] ?? 0) + value;
+      m.set(a, e);
+    }
+  }
+  const matched = [...m.entries()]
+    .map(([account, e]) => ({ account, count: e.count, roles: [...e.roles], ...Object.fromEntries(Object.entries(e.sums).map(([k, v]) => [k, round(v)])) }))
+    .sort((x: any, y: any) => {
+      const k = Object.keys(x).find((key) => !["account", "count", "roles"].includes(key));
+      return (k ? (y[k] ?? 0) - (x[k] ?? 0) : 0) || y.count - x.count;
+    });
+  return { matched, not_matched: [...accounts].filter((a) => !m.has(a)) };
+}
 
 /** Totals for a list of operations: count per type, sums per asset, top accounts. */
 export async function summarizeOps(ops: OpRow[]) {
@@ -255,4 +308,103 @@ export async function accountWallet(account: string, months: number) {
     recurrent_transfers: (rec?.outgoing_recurrent_transfers || []).slice(0, 50),
     monthly_history: hiveH.map((h, i) => ({ month: h.month, hive: h.balance, hive_savings: h.savings, hbd: hbdH[i]?.balance, hbd_savings: hbdH[i]?.savings, hp: hpH[i]?.balance })),
   };
+}
+
+// ---- smart filters --------------------------------------------------------------------
+
+const AMOUNT_FIELDS = ["amount", "vesting_shares", "reward", "hbd_payout", "hive_payout", "vesting_payout", "payment", "daily_pay"];
+
+/** The main amount of an op: { value, symbol } with VESTS as HP (sync, using a cached ratio). */
+export function mainAmount(o: OpRow, vestsPerHp: number): { value: number; symbol: string } | null {
+  const f = AMOUNT_FIELDS.find((k) => o.value[k] && typeof o.value[k] === "object");
+  if (!f) return null;
+  const { amount, symbol } = naiAmount(o.value[f]);
+  return symbol === "VESTS" ? { value: amount / vestsPerHp, symbol: "HP" } : { value: amount, symbol };
+}
+
+export async function vestsPerHp(): Promise<number> {
+  return 1 / (await vestsToHp(1));
+}
+
+export type SmartFilter = {
+  min_amount?: number;
+  max_amount?: number;
+  asset?: "HIVE" | "HBD" | "HP";
+  where?: Record<string, string | number | boolean>;
+  self?: "only" | "exclude";
+  text_contains?: string;
+};
+
+/** Builds a predicate from the smart filter options (all must match). */
+export async function buildFilter(f: SmartFilter): Promise<OpFilter | undefined> {
+  const active = f.min_amount != null || f.max_amount != null || f.asset || (f.where && Object.keys(f.where).length) || f.self || f.text_contains;
+  if (!active) return undefined;
+  const ratio = await vestsPerHp();
+  const needle = f.text_contains?.toLowerCase();
+  return (o) => {
+    if (f.min_amount != null || f.max_amount != null || f.asset) {
+      const a = mainAmount(o, ratio);
+      if (!a) return false;
+      if (f.asset && a.symbol !== f.asset) return false;
+      if (f.min_amount != null && a.value < f.min_amount) return false;
+      if (f.max_amount != null && a.value > f.max_amount) return false;
+    }
+    if (f.where) {
+      for (const [k, want] of Object.entries(f.where)) {
+        let got = o.value[k];
+        if (got && typeof got === "object" && "nai" in got) got = naiAmount(got).amount;
+        if (Array.isArray(got) ? !got.map(String).includes(String(want)) : String(got) !== String(want)) return false;
+      }
+    }
+    if (f.self) {
+      const a = o.value.from ?? o.value.delegator ?? o.value.creator;
+      const b = o.value.to ?? o.value.delegatee ?? o.value.new_account_name;
+      const same = a !== undefined && a === b;
+      if (f.self === "only" ? !same : same) return false;
+    }
+    if (needle) {
+      const hay = [o.value.memo, o.value.json, o.value.id, o.value.title, o.value.body].filter((x) => typeof x === "string").join("\n").toLowerCase();
+      if (!hay.includes(needle)) return false;
+    }
+    return true;
+  };
+}
+
+/** Groups operations by any field (or custom_json id / json action) with counts and amount sums. */
+export async function groupOps(ops: OpRow[], field: string, limit = 50) {
+  const ratio = await vestsPerHp();
+  const m = new Map<string, { count: number; sums: Record<string, number> }>();
+  for (const o of ops) {
+    let key = o.value[field];
+    if (key && typeof key === "object") key = "nai" in key ? `${naiAmount(key).amount} ${naiAmount(key).symbol}` : JSON.stringify(key);
+    if (field === "json_action" && typeof o.value.json === "string") {
+      try {
+        const j = JSON.parse(o.value.json);
+        key = Array.isArray(j) ? String(j[0]) : (j.action ?? j.type ?? j.op ?? "?");
+      } catch {
+        key = "?";
+      }
+    }
+    const k = key === undefined || key === null || key === "" ? "(none)" : String(key);
+    const e = m.get(k) ?? { count: 0, sums: {} };
+    e.count++;
+    const a = mainAmount(o, ratio);
+    if (a) e.sums[a.symbol] = (e.sums[a.symbol] ?? 0) + a.value;
+    m.set(k, e);
+  }
+  const rows = [...m.entries()].map(([key, e]) => ({ key, count: e.count, ...Object.fromEntries(Object.entries(e.sums).map(([s2, v]) => [s2, round(v)])) }));
+  const amountKey = (r: any) => Object.keys(r).find((k) => !["key", "count"].includes(k));
+  rows.sort((x: any, y: any) => {
+    const k = amountKey(x) ?? amountKey(y);
+    return (k ? (y[k] ?? 0) - (x[k] ?? 0) : 0) || y.count - x.count;
+  });
+  return { field, groups: rows.length, rows: rows.slice(0, limit) };
+}
+
+/** Sorts operations: newest (default), oldest or largest by main amount. */
+export async function sortOps(ops: OpRow[], sort: "newest" | "oldest" | "largest"): Promise<OpRow[]> {
+  if (sort === "oldest") return [...ops].sort((a, b) => a.block - b.block);
+  if (sort === "newest") return [...ops].sort((a, b) => b.block - a.block);
+  const ratio = await vestsPerHp();
+  return [...ops].sort((a, b) => (mainAmount(b, ratio)?.value ?? 0) - (mainAmount(a, ratio)?.value ?? 0));
 }

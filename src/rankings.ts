@@ -143,3 +143,22 @@ export function windowStart(w: Window): string | null {
   const days = { "7d": 7, "30d": 30, "365d": 365, all: 0 }[w];
   return days ? new Date(Date.now() - days * 86400_000).toISOString() : null;
 }
+
+/** Positions of given creators on a leaderboard (reads up to 3000 ranked creators). */
+export async function rankingsFor(accounts: string[], o: { metric: Metric; window: Window; topic?: string }) {
+  const want = new Set(accounts);
+  const first = await rankings({ ...o, limit: 100, page: 1 });
+  const pages = Math.min(30, Math.ceil(first.total / 100));
+  const found: RankingEntry[] = first.entries.filter((e) => want.has(e.user));
+  let next = 2;
+  const worker = async () => {
+    while (next <= pages && found.length < want.size) {
+      const p = next++;
+      const r = await rankings({ ...o, limit: 100, page: p });
+      found.push(...r.entries.filter((e) => want.has(e.user)));
+    }
+  };
+  await Promise.all(Array.from({ length: 4 }, worker));
+  found.sort((a, b) => a.rank - b.rank);
+  return { ...first, entries: found, not_ranked: accounts.filter((a) => !found.some((e) => e.user === a)), scanned: Math.min(first.total, pages * 100) };
+}

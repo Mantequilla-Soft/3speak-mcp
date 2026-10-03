@@ -367,6 +367,20 @@ export async function onboardedAccounts(creator: string, range: TimeRange) {
 
 // ---- follows --------------------------------------------------------------------------
 
+/** Follow relations between an account's followers and followings (loads both lists, up to 20000 each). */
+export async function followRelations(name: string, relation: "mutual" | "not_following_back" | "fans") {
+  const [fol, ing] = await Promise.all([follows(name, "followers", 20000), follows(name, "following", 20000)]);
+  const followers = new Set(fol.list);
+  const following = new Set(ing.list);
+  const list =
+    relation === "mutual"
+      ? fol.list.filter((a) => following.has(a))
+      : relation === "not_following_back"
+        ? ing.list.filter((a) => !followers.has(a))
+        : fol.list.filter((a) => !following.has(a));
+  return { account: name, followers: fol.followers, following: fol.following, relation, count: list.length, list };
+}
+
 export async function follows(name: string, type: "followers" | "following", limit: number) {
   const counts = await hiveCall<any>("condenser_api.get_follow_count", [name]);
   const method = type === "followers" ? "condenser_api.get_followers" : "condenser_api.get_following";
@@ -483,4 +497,75 @@ export async function witnessVoters(witness: string, maxVoters: number) {
   }
   const voters = await weighVoters(names.slice(0, maxVoters));
   return { witness, voters_counted: voters.length, truncated: names.length >= maxVoters, total_hp: voters.reduce((s, v) => s + (v.proxy ? 0 : v.hp), 0), voters };
+}
+
+// ---- many accounts at once ------------------------------------------------------------
+
+export type AccountsFilter = {
+  min_hp?: number;
+  max_hp?: number;
+  created_after?: Date;
+  created_before?: Date;
+  active_within_days?: number;
+  inactive_for_days?: number;
+};
+
+/** Key facts for up to 500 accounts in a few calls, with filters and sorting. */
+export async function accountsOverview(names: string[], f: AccountsFilter, sort: "hp" | "created" | "last_active" | "posts" | "hive" | "hbd" | "name") {
+  const d = await dgp();
+  const toHp = (v: string) => (parseFloat(v) * d.fund) / d.shares;
+  const now = Date.now();
+  const rows = (await getAccounts(names)).map((a) => {
+    const hpOwn = toHp(a.vesting_shares);
+    const effective = hpOwn - toHp(a.delegated_vesting_shares) + toHp(a.received_vesting_shares);
+    const lastPost = a.last_post?.startsWith("1970") ? null : a.last_post + "Z";
+    const lastVote = a.last_vote_time?.startsWith("1970") ? null : a.last_vote_time + "Z";
+    const lastActive = [lastPost, lastVote].filter(Boolean).sort().pop() ?? null;
+    return {
+      name: a.name as string,
+      created: a.created + "Z",
+      recovery_account: a.recovery_account as string,
+      hp_own: Math.round(hpOwn * 1000) / 1000,
+      hp_effective: Math.round(effective * 1000) / 1000,
+      hive: parseFloat(a.balance),
+      hbd: parseFloat(a.hbd_balance),
+      savings_hbd: parseFloat(a.savings_hbd_balance),
+      posts: a.post_count as number,
+      last_post: lastPost,
+      last_vote: lastVote,
+      last_active: lastActive,
+      days_since_active: lastActive ? Math.floor((now - Date.parse(lastActive)) / 86400_000) : null,
+      powering_down: parseFloat(a.vesting_withdraw_rate) > 0,
+      proxy: a.proxy || null,
+    };
+  });
+  const missing = names.filter((n) => !rows.some((r) => r.name === n));
+  const kept = rows.filter((r) => {
+    if (f.min_hp != null && r.hp_own < f.min_hp) return false;
+    if (f.max_hp != null && r.hp_own > f.max_hp) return false;
+    if (f.created_after && Date.parse(r.created) < f.created_after.getTime()) return false;
+    if (f.created_before && Date.parse(r.created) > f.created_before.getTime()) return false;
+    if (f.active_within_days != null && (r.days_since_active == null || r.days_since_active > f.active_within_days)) return false;
+    if (f.inactive_for_days != null && r.days_since_active != null && r.days_since_active < f.inactive_for_days) return false;
+    return true;
+  });
+  const by: Record<string, (a: any, b: any) => number> = {
+    hp: (a, b) => b.hp_own - a.hp_own,
+    created: (a, b) => b.created.localeCompare(a.created),
+    last_active: (a, b) => String(b.last_active).localeCompare(String(a.last_active)),
+    posts: (a, b) => b.posts - a.posts,
+    hive: (a, b) => b.hive - a.hive,
+    hbd: (a, b) => b.hbd + b.savings_hbd - (a.hbd + a.savings_hbd),
+    name: (a, b) => a.name.localeCompare(b.name),
+  };
+  kept.sort(by[sort]);
+  const sum = (k: "hp_own" | "hive" | "hbd" | "savings_hbd") => Math.round(kept.reduce((s, r) => s + r[k], 0) * 1000) / 1000;
+  return {
+    requested: names.length,
+    found: rows.length,
+    matched: kept.length,
+    missing,
+    totals: { hp_own: sum("hp_own"), hive: sum("hive"), hbd: sum("hbd"), savings_hbd: sum("savings_hbd") },
+    accounts: kept,
+  };
 }
