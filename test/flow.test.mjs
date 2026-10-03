@@ -157,8 +157,12 @@ test("prepare_* validation", async () => {
   assert.match(text(decimals), /3 decimals/);
   const nobody = await call(t, "prepare_transfer", { to: "zzqq-nosuchacct", amount: "0.001", asset: "HIVE" });
   assert.match(text(nobody), /does not exist/);
-  const notVideo = await call(t, "prepare_vote", { author: "tibfox", permlink: "scary-times-turns-out-hope-wasnt-enough", weight_percent: 10 });
-  assert.match(text(notVideo), /not a 3Speak video/);
+  const paidOut = await call(t, "prepare_vote", { url: "https://peakd.com/@tibfox/scary-times-turns-out-hope-wasnt-enough", weight_percent: 10 });
+  assert.match(text(paidOut), /reward window is over/);
+  const keyComment = await call(t, "prepare_comment", { url: "https://peakd.com/@tibfox/scary-times-turns-out-hope-wasnt-enough", body: "my key 5K" + "1".repeat(49) });
+  assert.match(text(keyComment), /private key/);
+  const noPost = await call(t, "prepare_comment", { author: "tibfox", permlink: "no-such-post-xyz", body: "hi" });
+  assert.match(text(noPost), /No Hive post or comment/);
   const broke = await call(t, "prepare_transfer", { to: "threespeak", amount: "0.001", asset: "HIVE" });
   assert.match(text(broke), /has only 0\.000 HIVE/);
   const self = await call(t, "prepare_follow", { username: "tibfox" });
@@ -255,4 +259,31 @@ test("any Hive post: get_post, get_comments, account_posts", async () => {
   assert.ok(theirs.structuredContent.posts.every((p) => p.parent));
   const vids = await call(null, "channel_videos", { username: "tibfox", limit: 2 }, "/mcp");
   assert.ok(vids.structuredContent.videos.every((v) => typeof v.votes === "number" && typeof v.payout_hbd === "number"));
+});
+
+test("prepare_comment and prepare_vote on any post (not only 3Speak)", async () => {
+  const t = (await loginAs(USER)).access_token; // the earlier family was revoked on purpose
+  // a recent non-3Speak comment by tibfox that is still inside its payout window
+  const { accountPosts } = await import("../dist/posts.js");
+  const target = (await accountPosts("tibfox", "comments", 10)).find((p) => p.payout_pending);
+  assert.ok(target, "found an open comment to target");
+  const c = await call(t, "prepare_comment", { url: target.url, body: "Nice!\n\nSecond line." });
+  assert.ok(!c.isError, text(c));
+  const a = c.structuredContent.action;
+  assert.equal(a.key_type, "Posting");
+  const data = await (await fetch(`${a.sign_url}/data`)).json();
+  const [name, op] = data.ops[0];
+  assert.equal(name, "comment");
+  assert.equal(op.parent_author, target.author);
+  assert.equal(op.parent_permlink, target.permlink);
+  assert.equal(op.author, USER);
+  assert.match(op.permlink, /^re-[a-z0-9-]+$/);
+  assert.equal(op.body, "Nice!\n\nSecond line.");
+  assert.equal(JSON.parse(op.json_metadata).app.startsWith("mcp.3speak.tv/"), true);
+  const html = await (await fetch(a.sign_url)).text();
+  assert.match(html, /hivesigner\.com\/sign\/comment\?/);
+  assert.match(html, /Second line\./);
+  const v = await call(t, "prepare_vote", { url: target.url, weight_percent: 25 });
+  assert.ok(!v.isError, text(v));
+  assert.match(v.structuredContent.action.summary, /comment by @tibfox/);
 });

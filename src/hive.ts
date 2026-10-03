@@ -148,8 +148,8 @@ export async function getAccountPosts(account: string, limit: number, start?: { 
 
 // --- account history (used to confirm signed actions) -----------------------
 
-// operation ids: vote=0, transfer=2, custom_json=18
-const OP_FILTER_LOW = (1 << 0) | (1 << 2) | (1 << 18);
+// operation ids: vote=0, comment=1, transfer=2, custom_json=18
+const OP_FILTER_LOW = (1 << 0) | (1 << 1) | (1 << 2) | (1 << 18);
 
 export type HistoryEntry = { trx_id: string; block: number; timestamp: string; op: [string, any] };
 

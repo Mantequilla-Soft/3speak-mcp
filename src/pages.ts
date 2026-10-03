@@ -26,7 +26,7 @@ button:disabled{opacity:.55;cursor:default}
 .status.err{color:var(--err)}.status.ok{color:var(--ok)}
 .summary{font-size:20px;font-weight:700;margin:6px 0 14px;word-break:break-word}
 dl{display:grid;grid-template-columns:auto 1fr;gap:6px 14px;margin:0}
-dt{color:var(--muted)}dd{margin:0;font-weight:600;word-break:break-word}
+dt{color:var(--muted)}dd{margin:0;font-weight:600;word-break:break-word;white-space:pre-wrap;max-height:50vh;overflow:auto}
 .qr{display:flex;justify-content:center;margin:14px 0}
 .qr canvas,.qr img{background:#fff;padding:8px;border-radius:8px;max-width:100%}
 .hidden{display:none}

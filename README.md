@@ -17,12 +17,15 @@ The server never holds a Hive key and never signs or broadcasts anything.
 ## Tools
 
 Public, read-only: `search_videos`, `trending_videos`, `new_videos`, `shorts`,
-`get_video`, `related_videos`, `channel_videos`.
+`get_video`, `related_videos`, `channel_videos` (all with votes, comments and
+rewards from the Hive post), plus any Hive post in any format: `get_post`,
+`get_comments`, `account_posts`.
 
 Signed in, read-only: `whoami`, `my_videos`, `my_feed`, `action_status`, plus `logout`.
 
 Signed in, prepare only (user signs): `prepare_transfer` (Active key),
-`prepare_vote` (Posting, 3Speak videos only), `prepare_follow` (Posting).
+`prepare_vote` and `prepare_comment` (Posting, any Hive post or comment),
+`prepare_follow` (Posting).
 
 All video tools render one MCP Apps widget (`ui://3speak/widget-v2.html`):
 cards with an inline `play.3speak.tv` player. Prepare tools render an action

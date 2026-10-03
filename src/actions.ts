@@ -1,6 +1,6 @@
 import { config } from "./config.js";
 import { db, now, randomToken } from "./db.js";
-import { getAccount, getRecentOps, hiveCall, is3SpeakPost, normalizeAccountName, parseAsset, type BridgePost } from "./hive.js";
+import { getAccount, getRecentOps, hiveCall, normalizeAccountName, parseAsset } from "./hive.js";
 import { log } from "./log.js";
 
 // Pending actions: unsigned Hive operations the USER signs on /sign/<id> with
@@ -9,7 +9,7 @@ import { log } from "./log.js";
 export class ActionError extends Error {}
 
 export type KeyType = "Active" | "Posting";
-export type ActionKind = "transfer" | "vote" | "follow" | "unfollow";
+export type ActionKind = "transfer" | "vote" | "comment" | "follow" | "unfollow";
 
 export type ActionRow = {
   id: string;
@@ -118,6 +118,26 @@ export async function prepareTransfer(account: string, clientId: string, input: 
   return store(account, clientId, "transfer", summary, details, [op], "Active");
 }
 
+type ParentPost = { author: string; permlink: string; title: string; body: string; depth: number; is_paidout?: boolean; category?: string; json_metadata?: any };
+
+async function loadPost(author: string, permlink: string): Promise<ParentPost> {
+  let post: ParentPost | null = null;
+  try {
+    post = await hiveCall("bridge.get_post", { author, permlink, observer: "" });
+  } catch {
+    post = null;
+  }
+  if (!post || post.author !== author) throw new ActionError(`No Hive post or comment @${author}/${permlink} found. Check the link.`);
+  return post;
+}
+
+/** "Title" for posts, "comment by @x: first words" for comments. */
+function label(p: ParentPost): string {
+  if (p.depth === 0 && p.title) return `"${p.title.slice(0, 100)}" by @${p.author}`;
+  const words = String(p.body || "").replace(/\s+/g, " ").trim().slice(0, 60);
+  return `comment by @${p.author}: "${words}${words.length >= 60 ? "…" : ""}"`;
+}
+
 export async function prepareVote(account: string, clientId: string, input: { author: string; permlink: string; weightPercent: number }) {
   const w = Number(input.weightPercent);
   if (!Number.isFinite(w) || w < 1 || w > 100) throw new ActionError("Vote weight must be between 1 and 100 percent.");
@@ -125,25 +145,60 @@ export async function prepareVote(account: string, clientId: string, input: { au
   const author = normalizeAccountName(input.author);
   if (!author) throw new ActionError("Invalid author.");
   const permlink = String(input.permlink);
-  let post: (BridgePost & { is_paidout?: boolean }) | null = null;
-  try {
-    post = await hiveCall("bridge.get_post", { author, permlink, observer: "" });
-  } catch {
-    post = null;
-  }
-  if (!post || post.author !== author) throw new ActionError(`No Hive post @${author}/${permlink} found. Use the Hive permlink from the video's watch URL.`);
-  if (!is3SpeakPost(post)) throw new ActionError(`@${author}/${permlink} is not a 3Speak video. This app only prepares votes on 3Speak videos.`);
-  if (post.is_paidout) throw new ActionError("That video's 7-day reward window is over, so a vote would have no effect.");
+  const post = await loadPost(author, permlink);
+  if (post.is_paidout) throw new ActionError("That post's 7-day reward window is over, so a vote would have no effect.");
   const op = ["vote", { voter: account, author, permlink, weight }];
-  const summary = `Upvote "${post.title.slice(0, 80)}" by @${author} at ${(weight / 100).toFixed(0)}% as @${account}`;
+  const summary = `Upvote ${label(post)} at ${weight / 100}% as @${account}`;
   const details: [string, string][] = [
     ["Voter", `@${account}`],
-    ["Video", `${post.title.slice(0, 120)}`],
-    ["Author", `@${author}`],
+    [post.depth === 0 ? "Post" : "Comment", label(post)],
+    ["Link", `https://peakd.com/@${author}/${permlink}`],
     ["Weight", `${weight / 100}%`],
     ["Key", "Posting"],
   ];
   return store(account, clientId, "vote", summary, details, [op], "Posting");
+}
+
+const MAX_COMMENT_BYTES = 60_000;
+
+function replyPermlink(parentAuthor: string): string {
+  const stamp = new Date().toISOString().replace(/[-:.TZ]/g, "").toLowerCase();
+  return `re-${parentAuthor.replace(/\./g, "-")}-${stamp}${Math.random().toString(36).slice(2, 6)}`.slice(0, 255);
+}
+
+export async function prepareComment(account: string, clientId: string, input: { author: string; permlink: string; body: string }) {
+  const body = String(input.body ?? "").trim();
+  if (!body) throw new ActionError("The comment text is empty.");
+  if (Buffer.byteLength(body, "utf8") > MAX_COMMENT_BYTES) throw new ActionError(`The comment is too long (max ${MAX_COMMENT_BYTES} bytes).`);
+  if (looksLikePrivateKey(body)) {
+    throw new ActionError("REFUSED: the text looks like a Hive private key or master password. Comments are public forever. If this was a real key, change your keys now.");
+  }
+  const author = normalizeAccountName(input.author);
+  if (!author) throw new ActionError("Invalid author.");
+  const parent = await loadPost(author, String(input.permlink));
+  const md = parent.json_metadata || {};
+  const tags = Array.isArray(md.tags) && md.tags.length ? md.tags.slice(0, 1).map(String) : parent.category ? [parent.category] : [];
+  const op = [
+    "comment",
+    {
+      parent_author: parent.author,
+      parent_permlink: parent.permlink,
+      author: account,
+      permlink: replyPermlink(parent.author),
+      title: "",
+      body,
+      json_metadata: JSON.stringify({ app: `mcp.3speak.tv/${config.version}`, format: "markdown", tags }),
+    },
+  ];
+  const summary = `Comment as @${account} on ${label(parent)}`;
+  const details: [string, string][] = [
+    ["As", `@${account}`],
+    ["Reply to", label(parent)],
+    ["Link", `https://peakd.com/@${parent.author}/${parent.permlink}`],
+    ["Text", body],
+    ["Key", "Posting"],
+  ];
+  return store(account, clientId, "comment", summary, details, [op], "Posting");
 }
 
 export async function prepareFollow(account: string, clientId: string, input: { username: string; unfollow?: boolean }) {
@@ -190,6 +245,9 @@ export function hivesignerUrl(a: ActionRow): string {
     u.searchParams.set("author", op.author);
     u.searchParams.set("permlink", op.permlink);
     u.searchParams.set("weight", String(op.weight));
+  } else if (name === "comment") {
+    u = new URL("https://hivesigner.com/sign/comment");
+    for (const k of ["parent_author", "parent_permlink", "author", "permlink", "title", "body", "json_metadata"]) u.searchParams.set(k, op[k]);
   } else {
     u = new URL("https://hivesigner.com/sign/custom-json");
     u.searchParams.set("authority", "posting");
@@ -211,6 +269,8 @@ function sameOp(a: [string, any], b: [string, any]): boolean {
       return x.from === y.from && x.to === y.to && x.amount === y.amount && x.memo === y.memo;
     case "vote":
       return x.voter === y.voter && x.author === y.author && x.permlink === y.permlink && x.weight === y.weight;
+    case "comment":
+      return x.author === y.author && x.permlink === y.permlink && x.parent_author === y.parent_author && x.parent_permlink === y.parent_permlink;
     case "custom_json":
       return x.id === y.id && x.json === y.json && JSON.stringify(x.required_posting_auths) === JSON.stringify(y.required_posting_auths);
   }
