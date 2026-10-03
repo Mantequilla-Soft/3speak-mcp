@@ -7,7 +7,7 @@ import { config } from "./config.js";
 // One MCP Apps UI resource (rendered by ChatGPT and Claude) for every tool:
 // video cards with an inline player, or a prepared action with a sign button.
 
-export const WIDGET_URI = "ui://3speak/widget-v1.html";
+export const WIDGET_URI = "ui://3speak/widget-v2.html";
 const MIME = "text/html;profile=mcp-app";
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -49,7 +49,10 @@ export function registerWidget(server: McpServer) {
           mimeType: MIME,
           text: widgetHtml(),
           _meta: {
-            ui: { prefersBorder: true, domain: config.publicUrl, csp },
+            // No ui.domain: its format is host specific (Claude wants
+            // {sha256(connector url)}.claudemcpcontent.com and refuses to render
+            // anything else). We do not need a stable sandbox origin.
+            ui: { prefersBorder: true, csp },
             // older ChatGPT field names, kept for compatibility
             "openai/widgetDomain": config.publicUrl,
             "openai/widgetCSP": { connect_domains: csp.connectDomains, resource_domains: csp.resourceDomains, frame_domains: csp.frameDomains },

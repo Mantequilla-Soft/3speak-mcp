@@ -24,7 +24,7 @@ Signed in, read-only: `whoami`, `my_videos`, `my_feed`, `action_status`, plus `l
 Signed in, prepare only (user signs): `prepare_transfer` (Active key),
 `prepare_vote` (Posting, 3Speak videos only), `prepare_follow` (Posting).
 
-All video tools render one MCP Apps widget (`ui://3speak/widget-v1.html`):
+All video tools render one MCP Apps widget (`ui://3speak/widget-v2.html`):
 cards with an inline `play.3speak.tv` player. Prepare tools render an action
 card whose button opens `/sign/<id>`.
 

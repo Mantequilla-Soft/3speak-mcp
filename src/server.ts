@@ -25,7 +25,8 @@ const issuerUrl = new URL(config.publicUrl + "/");
 const resourceUrl = (path: string) => config.publicUrl + path;
 
 // ---- CORS for the machine endpoints (browser-based MCP clients, inspector) ----
-app.use(["/mcp", "/.well-known"], (req: Request, res: Response, next: NextFunction) => {
+// /sign/:id/data and /result are also called from the widget's sandbox origin.
+app.use(["/mcp", "/.well-known", /^\/sign\/[^/]+\/(data|result)$/], (req: Request, res: Response, next: NextFunction) => {
   res.setHeader("Access-Control-Allow-Origin", "*");
   res.setHeader("Access-Control-Allow-Headers", "authorization, content-type, mcp-protocol-version, mcp-session-id, last-event-id");
   res.setHeader("Access-Control-Allow-Methods", "GET, POST, DELETE, OPTIONS");
