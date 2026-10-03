@@ -7,7 +7,7 @@ import { config } from "./config.js";
 // One MCP Apps UI resource (rendered by ChatGPT and Claude) for every tool:
 // video cards with an inline player, or a prepared action with a sign button.
 
-export const WIDGET_URI = "ui://3speak/widget-v3.html";
+export const WIDGET_URI = "ui://3speak/widget-v4.html";
 const MIME = "text/html;profile=mcp-app";
 
 const here = dirname(fileURLToPath(import.meta.url));
