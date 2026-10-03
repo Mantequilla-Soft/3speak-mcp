@@ -65,7 +65,9 @@ async function opsForAccounts(ids: number[], from: Date, to: Date, maxOps: numbe
   const fromBlock = await blockAt(from);
   const toBlock = await blockAt(to);
   for (const account of accounts) {
-    const scan = await scanHistory(account, from, to, { types: ids, raw: true, maxPages: 20 });
+    // an account that does not exist makes hafah answer with an error: skip it
+    const scan = await scanHistory(account, from, to, { types: ids, raw: true, maxPages: 20 }).catch(() => null);
+    if (!scan) continue;
     if (!scan.complete) partial = true;
     for (const e of scan.ops) {
       const row: OpRow = { timestamp: e.timestamp + "Z", block: e.block, trx_id: e.trx_id, type: e.op[0], value: e.op[1] };
