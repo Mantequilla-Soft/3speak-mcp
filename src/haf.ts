@@ -1,4 +1,4 @@
-import { vestsToHp } from "./chain.js";
+import { scanHistory, vestsToHp } from "./chain.js";
 import { blockAt, haf, naiAmount, opTypeIds, opTypes, round } from "./hafclient.js";
 import { UserError } from "./timerange.js";
 
@@ -53,19 +53,56 @@ export function accountsIn(v: unknown, out = new Set<string>()): Set<string> {
 
 export type OpFilter = (o: OpRow) => boolean;
 
+// Tool calls must answer well within the client's timeout (Claude gives up
+// after roughly 30-60 s): chain-wide scans stop after this and say so.
+const SCAN_BUDGET_MS = 20_000;
+
+/** Few accounts: read each account's own history (fast) instead of scanning the chain. */
+async function opsForAccounts(ids: number[], from: Date, to: Date, maxOps: number, accounts: Set<string>, filter?: OpFilter) {
+  const seen = new Set<string>();
+  const rows: OpRow[] = [];
+  let partial = false;
+  const fromBlock = await blockAt(from);
+  const toBlock = await blockAt(to);
+  for (const account of accounts) {
+    const scan = await scanHistory(account, from, to, { types: ids, raw: true, maxPages: 20 });
+    if (!scan.complete) partial = true;
+    for (const e of scan.ops) {
+      const row: OpRow = { timestamp: e.timestamp + "Z", block: e.block, trx_id: e.trx_id, type: e.op[0], value: e.op[1] };
+      // the same op shows up in the history of every account it touches
+      const key = `${row.trx_id}:${row.block}:${row.type}:${JSON.stringify(row.value)}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      if (filter && !filter(row)) continue;
+      rows.push(row);
+    }
+  }
+  rows.sort((x, y) => x.block - y.block);
+  return { from_block: fromBlock, to_block: toBlock, ops: rows.slice(-maxOps), truncated: partial || rows.length > maxOps, timed_out: false, covered_from: null as string | null };
+}
+
 export async function operationsInRange(types: string[], from: Date, to: Date, maxOps: number, accounts?: Set<string>, filter?: OpFilter) {
   const ids = await opTypeIds(types);
+  if (accounts?.size && accounts.size <= 25) return opsForAccounts(ids, from, to, maxOps, accounts, filter);
+  const deadline = Date.now() + SCAN_BUDGET_MS;
+  let timedOut = false;
   const fromBlock = await blockAt(from);
   const toBlock = await blockAt(to);
   if (toBlock - fromBlock > 28800 * 31) throw new UserError("Time range too long for listing single operations: at most 31 days. Use hive_chain_stats for longer periods.");
   const slices: [number, number][] = [];
   for (let b = fromBlock; b <= toBlock; b += 2000) slices.push([b, Math.min(b + 1999, toBlock)]);
+  // newest first: if the time budget runs out, the recent part is complete
+  slices.reverse();
   const results: OpRow[][] = new Array(slices.length);
   let total = 0;
   let truncated = false;
   let next = 0;
   const worker = async () => {
     while (next < slices.length && !truncated) {
+      if (Date.now() > deadline) {
+        timedOut = true;
+        return;
+      }
       const i = next++;
       const [a, b] = slices[i];
       const rows: OpRow[] = [];
@@ -93,9 +130,14 @@ export async function operationsInRange(types: string[], from: Date, to: Date, m
       if (total >= maxOps) truncated = true;
     }
   };
-  await Promise.all(Array.from({ length: Math.min(4, slices.length) }, worker));
+  await Promise.all(Array.from({ length: Math.min(6, slices.length) }, worker));
   const all = results.filter(Boolean).flat().sort((x, y) => x.block - y.block);
-  return { from_block: fromBlock, to_block: toBlock, ops: all.slice(0, maxOps), truncated: truncated || all.length > maxOps };
+  // covered = the contiguous newest slices that finished
+  let coveredFromBlock = toBlock;
+  for (let i = 0; i < slices.length && results[i]; i++) coveredFromBlock = slices[i][0];
+  const coveredFrom = new Date(to.getTime() - (toBlock - coveredFromBlock) * 3000).toISOString();
+  const kept = all.length > maxOps ? all.slice(-maxOps) : all;
+  return { from_block: fromBlock, to_block: toBlock, ops: kept, truncated: truncated || timedOut || all.length > maxOps, timed_out: timedOut, covered_from: timedOut ? coveredFrom : null };
 }
 
 const ACCOUNT_KEYS = ["from", "account", "voter", "author", "creator", "owner", "delegator", "curator", "producer", "follower"];

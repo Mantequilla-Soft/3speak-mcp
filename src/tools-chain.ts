@@ -426,7 +426,7 @@ export function registerChainTools(server: McpServer, h: Helpers) {
     "hive_operations",
     {
       title: "Hive operations in a time range",
-      description: `Every Hive blockchain operation of given types in any period up to 31 days, chain-wide or only those involving given accounts, with totals per asset, unique accounts and top accounts. To check many accounts at once (e.g. "which of these 3Speak creators powered up"), pass them all in "accounts" in ONE call: the result lists, per account, whether and how much (no need to call per account). Examples: all power-ups today (transfer_to_vesting), new accounts and who created them (account_created), all delegations (delegate_vesting_shares), transfers, witness votes (account_witness_vote), proposal votes (update_proposal_votes), follows and other custom_json, rewards (author_reward, curation_reward), power-downs (fill_vesting_withdraw), HBD conversions. Busy types (vote, comment, custom_json) produce huge numbers: use hive_chain_stats for counts and keep ranges short here. ${RANGE_HELP}`,
+      description: `Every Hive blockchain operation of given types in a period, chain-wide (up to 31 days) or only those involving given accounts (up to 366 days for up to 25 accounts, which is also much faster), e.g. all transfers sent and received by an account, with totals per asset, unique accounts and top accounts. To check many accounts at once (e.g. "which of these 3Speak creators powered up"), pass them all in "accounts" in ONE call: the result lists, per account, whether and how much (no need to call per account). Examples: all power-ups today (transfer_to_vesting), new accounts and who created them (account_created), all delegations (delegate_vesting_shares), transfers, witness votes (account_witness_vote), proposal votes (update_proposal_votes), follows and other custom_json, rewards (author_reward, curation_reward), power-downs (fill_vesting_withdraw), HBD conversions. Busy types (vote, comment, custom_json) produce huge numbers: use hive_chain_stats for counts and keep ranges short here. ${RANGE_HELP}`,
       inputSchema: {
         op_types: z.array(z.string().max(60)).min(1).max(10).describe('Operation type names, e.g. ["transfer_to_vesting"], ["account_created"], ["delegate_vesting_shares"]'),
         account: z.string().max(20).optional().describe("Only operations involving this account"),
@@ -453,7 +453,8 @@ export function registerChainTools(server: McpServer, h: Helpers) {
       if (bad.length) return h.errorResult(`Not valid Hive usernames: ${bad.slice(0, 10).join(", ")}`);
       const set = names.length ? new Set(names.map((x) => normalizeAccountName(x)!)) : undefined;
       const acct = set && set.size === 1 ? [...set][0] : null;
-      const range = resolveRange({ hours: 24, ...args }, 1, 31);
+      // with few accounts the per-account history is read, so long ranges are cheap
+      const range = resolveRange({ hours: 24, ...args }, 1, set && set.size <= 25 ? 366 : 31);
       const excluded = new Set((args.exclude_accounts ?? []).map((x) => normalizeAccountName(x)).filter((x): x is string => !!x));
       const smart = await buildFilter(args);
       const filter = excluded.size
@@ -474,7 +475,7 @@ export function registerChainTools(server: McpServer, h: Helpers) {
       const per = set && set.size > 1 ? await perListedAccount(r.ops, set) : null;
       const shown = (await sortOps(r.ops, args.sort ?? "newest")).slice(0, args.list ?? 20).map(compactOp);
       const text = lines([
-        `${args.op_types.join(", ")}${acct ? ` involving @${acct}` : set ? ` involving any of ${set.size} given accounts` : ""}${filters.length ? ` [${filters.join("; ")}]` : ""}, ${range.label} (blocks ${r.from_block} to ${r.to_block}): ${n(s.count)} operations${r.truncated ? " (STOPPED at max_ops; the real number is higher: narrow the range or use hive_chain_stats)" : ""}, ${s.unique_accounts} accounts.`,
+        `${args.op_types.join(", ")}${acct ? ` involving @${acct}` : set ? ` involving any of ${set.size} given accounts` : ""}${filters.length ? ` [${filters.join("; ")}]` : ""}, ${range.label} (blocks ${r.from_block} to ${r.to_block}): ${n(s.count)} operations${r.timed_out ? ` (PARTIAL: the chain-wide scan hit its time limit; counted from ${String(r.covered_from).slice(0, 16).replace("T", " ")} UTC to the end of the range. Narrow the range, add accounts, or use hive_chain_stats for counts)` : r.truncated ? " (STOPPED at max_ops or history limit; the real number is higher: narrow the range or use hive_chain_stats)" : ""}, ${s.unique_accounts} accounts.`,
         Object.keys(s.totals).length ? `Totals: ${Object.entries(s.totals).map(([k, v]) => `${n(v as number)} ${k}`).join(", ")}` : "",
         Object.keys(s.per_type).length > 1 ? `Per type: ${Object.entries(s.per_type).map(([k, v]) => `${k} ${n(v)}`).join(", ")}` : "",
         s.top_accounts.length ? `Top accounts: ${s.top_accounts.slice(0, 10).map((a: any) => `@${a.account} (${Object.entries(a).filter(([k]) => !["account"].includes(k)).map(([k, v]) => `${k} ${n(v as number)}`).join(", ")})`).join("; ")}` : "",
@@ -486,7 +487,7 @@ export function registerChainTools(server: McpServer, h: Helpers) {
         grouped ? `Grouped by ${grouped.field} (${grouped.groups} groups):\n${grouped.rows.slice(0, 25).map((g: any) => `${g.key}: ${g.count}${Object.entries(g).filter(([k]) => !["key", "count"].includes(k)).map(([k, v]) => `, ${n(v as number)} ${k}`).join("")}`).join("\n")}` : "",
         shown.length ? `${args.sort === "largest" ? "Largest" : args.sort === "oldest" ? "Oldest" : "Newest"} ${shown.length}:\n${shown.map((o) => JSON.stringify(o)).join("\n")}` : "",
       ]);
-      return { content: [{ type: "text", text }], structuredContent: { kind: "operations", range: range.label, filters, ...(per ? { per_account: per } : {}), ...(grouped ? { grouped } : {}), from_block: r.from_block, to_block: r.to_block, truncated: r.truncated, summary: s, operations: r.ops.slice(-2000).map(compactOp) } };
+      return { content: [{ type: "text", text }], structuredContent: { kind: "operations", range: range.label, partial: r.truncated, timed_out: r.timed_out, covered_from: r.covered_from, filters, ...(per ? { per_account: per } : {}), ...(grouped ? { grouped } : {}), from_block: r.from_block, to_block: r.to_block, truncated: r.truncated, summary: s, operations: r.ops.slice(-2000).map(compactOp) } };
     }),
   );
 

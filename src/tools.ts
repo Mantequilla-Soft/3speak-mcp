@@ -9,6 +9,7 @@ import { getAccount, normalizeAccountName } from "./hive.js";
 import { log } from "./log.js";
 import { accountPosts, getComments, getPost } from "./posts.js";
 import { registerChainTools } from "./tools-chain.js";
+import { videoComments } from "./videocomments.js";
 import { UserError, resolveRange, timeRangeSchema } from "./timerange.js";
 import { METRICS, WINDOWS, creatorPostStats, hours, rankings, rankingsFor, topics, windowStart, type CreatorPostStats, type Metric } from "./rankings.js";
 import {
@@ -475,6 +476,66 @@ export function buildServer(opts: { loginUrl: boolean }): McpServer {
       ]);
       return { content: [{ type: "text", text }], structuredContent: { kind: "creator_stats", ...s, range: range.label } };
     }),
+  );
+
+  server.registerTool(
+    "video_comments",
+    {
+      title: "Comments on 3Speak videos",
+      description: `${ABOUT} Who comments on 3Speak videos, computed on the server in ONE call (do not fetch threads yourself): all comments written in a period (a day, the last N days, from/to) on 3Speak videos, with filters (min_length in characters of plain text, exclude_authors such as bots, creators' own replies in or out, top-level only, only some creators) and grouped by commenter, by video or by creator, sorted by number of comments. Ready for tables and pie/bar charts (top N plus an "others" bucket).`,
+      inputSchema: {
+        ...timeRangeSchema,
+        group_by: z.enum(["commenter", "video", "creator"]).optional().describe("commenter (default), video or creator"),
+        min_length: z.number().int().min(0).max(5000).optional().describe("Only comments with at least this many characters (plain text, default 0)"),
+        exclude_authors: z.array(z.string().max(20)).max(200).optional().describe("Leave out comments by these accounts, e.g. bots like topcomment, hivebuzz, pizzabot"),
+        include_creator_replies: z.boolean().optional().describe("Count creators' replies on their own videos (default false)"),
+        top_level_only: z.boolean().optional().describe("Only direct comments on the video, not replies to comments (default false)"),
+        creators: z.array(z.string().max(20)).max(200).optional().describe("Only videos by these creators"),
+        video_lookback_days: z.number().int().min(0).max(30).optional().describe("Also include videos published up to N days before the period (default 7, the payout window)"),
+        limit: z.number().int().min(1).max(100).optional().describe("Top N groups (default 15); the rest is summed as others"),
+      },
+      annotations: { ...ro, title: "Comments on 3Speak videos" },
+      _meta: { securitySchemes: PUBLIC },
+    },
+    timed(
+      "video_comments",
+      async (args: {
+        from?: string; to?: string; days?: number; hours?: number;
+        group_by?: "commenter" | "video" | "creator"; min_length?: number; exclude_authors?: string[]; include_creator_replies?: boolean;
+        top_level_only?: boolean; creators?: string[]; video_lookback_days?: number; limit?: number;
+      }) => {
+        const range = resolveRange(args, 7, 60);
+        const norm = (list?: string[]) => new Set((list ?? []).map((x) => normalizeAccountName(x)).filter((x): x is string => !!x));
+        const creators = norm(args.creators);
+        const r = await videoComments({
+          range,
+          videoLookbackDays: args.video_lookback_days ?? 7,
+          minLength: args.min_length ?? 0,
+          excludeAuthors: norm(args.exclude_authors),
+          includeCreatorReplies: args.include_creator_replies ?? false,
+          topLevelOnly: args.top_level_only ?? false,
+          creators: creators.size ? creators : undefined,
+          groupBy: args.group_by ?? "commenter",
+          limit: args.limit ?? 15,
+        });
+        const g = r.group_by;
+        const text = lines([
+          `Comments on 3Speak videos, ${r.range}${args.min_length ? `, at least ${args.min_length} characters` : ""}${args.include_creator_replies ? "" : ", creators' own replies excluded"}${args.exclude_authors?.length ? `, excluding ${args.exclude_authors.length} accounts` : ""}:`,
+          `${r.total_comments} comments by ${r.unique_commenters} commenters on ${r.videos_with_comments_scanned} videos (${r.videos_considered} videos published in the period and the ${args.video_lookback_days ?? 7} days before)${r.feed_complete ? "" : " (video list cut at the newest 3000)"}${r.threads_failed ? `; ${r.threads_failed} threads could not be loaded` : ""}.`,
+          `By ${g}:`,
+          ...r.top.map((t: any, i: number) =>
+            g === "commenter"
+              ? `${i + 1}. @${t.commenter}: ${t.comments} comments (avg ${t.avg_length} chars) on ${t.videos_commented} videos by ${t.creators_commented} creators`
+              : g === "creator"
+                ? `${i + 1}. @${t.creator}: ${t.comments} comments from ${t.unique_commenters} commenters on ${t.videos} videos`
+                : `${i + 1}. "${t.title}" (${t.url}): ${t.comments} comments from ${t.unique_commenters} commenters`,
+          ),
+          r.others ? `Others: ${r.others.comments} comments in ${r.others.groups} more ${g}s.` : "",
+          UNTRUSTED,
+        ]);
+        return { content: [{ type: "text", text }], structuredContent: { kind: "video_comments", ...r } };
+      },
+    ),
   );
 
   registerChainTools(server, { timed: timed as any, errorResult, userOf, needLogin });

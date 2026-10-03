@@ -334,3 +334,15 @@ test("smart filters and batch tools (live)", async () => {
   const ranks = await call(null, "creator_rankings", { accounts: ["tibfox", "zzqq-nosuchacct"] }, "/mcp");
   assert.ok(ranks.structuredContent.not_ranked.includes("zzqq-nosuchacct"));
 });
+
+test("video_comments and fast per-account operations (live)", async () => {
+  const vc = await call(null, "video_comments", { days: 2, min_length: 20, limit: 5 }, "/mcp");
+  assert.ok(!vc.isError, text(vc));
+  assert.equal(vc.structuredContent.group_by, "commenter");
+  assert.ok(vc.structuredContent.top.length <= 5);
+  const t0 = Date.now();
+  const tr = await call(null, "hive_operations", { op_types: ["transfer"], account: "tibfox", days: 60, list: 0 }, "/mcp");
+  assert.ok(!tr.isError, text(tr));
+  assert.ok(Date.now() - t0 < 15000, "per-account path is fast");
+  assert.equal(tr.structuredContent.timed_out, false);
+});

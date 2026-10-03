@@ -61,7 +61,7 @@ function legacy(v: any): any {
  * long ago). Pages of 1000, newest pages first, at most `maxPages` pages; the
  * result says if older operations in the range were left out.
  */
-export async function scanHistory(account: string, from: Date, to: Date, opts: { maxPages?: number; types?: number[] } = {}) {
+export async function scanHistory(account: string, from: Date, to: Date, opts: { maxPages?: number; types?: number[]; raw?: boolean } = {}) {
   const maxPages = opts.maxPages ?? 40;
   const [fromBlock, toBlock] = await Promise.all([blockAt(from), blockAt(to)]);
   const base = `/hafah-api/accounts/${account}/operations?from-block=${fromBlock}&to-block=${toBlock}&page-size=1000${opts.types?.length ? `&operation-types=${opts.types.join(",")}` : ""}`;
@@ -84,7 +84,7 @@ export async function scanHistory(account: string, from: Date, to: Date, opts: {
   const ops: HistOp[] = [];
   for (const p of wanted) {
     for (const o of pages.get(p) || []) {
-      ops.push({ trx_id: o.trx_id, block: o.block, timestamp: o.timestamp, op: [String(o.op.type).replace(/_operation$/, ""), legacy(o.op.value)] });
+      ops.push({ trx_id: o.trx_id, block: o.block, timestamp: o.timestamp, op: [String(o.op.type).replace(/_operation$/, ""), opts.raw ? o.op.value : legacy(o.op.value)] });
     }
   }
   ops.sort((x, y) => y.block - x.block);
