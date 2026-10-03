@@ -1,0 +1,15 @@
+[Unit]
+Description=Health check for mcp.3speak.tv (alerts to Discord)
+
+[Service]
+Type=oneshot
+User=mcp
+Group=mcp
+WorkingDirectory=/srv/3speak-mcp
+EnvironmentFile=/srv/3speak-mcp/.env
+Environment=HEALTH_STATE=/srv/3speak-mcp/data/health-state.json
+ExecStart=/opt/node22/bin/node scripts/healthcheck.mjs
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/srv/3speak-mcp/data

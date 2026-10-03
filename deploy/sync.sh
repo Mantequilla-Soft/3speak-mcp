@@ -8,7 +8,7 @@ APP=/srv/3speak-mcp
 
 rsync -a --delete \
   --exclude /.git --exclude /node_modules --exclude /dist --exclude /data \
-  --exclude /.env --exclude /.npm --exclude /.cache --exclude '*.sqlite*' \
+  --exclude /.env --exclude /deploy/secrets.env --exclude /.npm --exclude /.cache --exclude '*.sqlite*' \
   "$SRC/" "$APP/"
 chown -R mcp:mcp "$APP"
 

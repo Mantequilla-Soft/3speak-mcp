@@ -50,7 +50,7 @@ export const config = {
   actionsPerHour: num("ACTIONS_PER_HOUR", 10),
   // Per-transfer caps. ASK the owner before raising.
   transferCapHive: num("TRANSFER_CAP_HIVE", 1000),
-  transferCapHbd: num("TRANSFER_CAP_HBD", 1000),
+  transferCapHbd: num("TRANSFER_CAP_HBD", 100),
 
   httpTimeoutMs: 8000,
   cacheTtlMs: num("CACHE_TTL_MS", 60_000),

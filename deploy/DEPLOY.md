@@ -14,8 +14,9 @@ It:
 - creates the system user `mcp` with home `/srv/3speak-mcp`,
 - syncs and builds the code there as `mcp`,
 - generates `/srv/3speak-mcp/.env` (mode 600, random `TOKEN_PEPPER`, never printed),
-- installs and starts `3speak-mcp.service` (127.0.0.1:4100) and the daily
-  backup timer (`data/backups/`, keeps 7),
+- adds the Discord webhook from `deploy/secrets.env` (gitignored, mode 600) to `.env`,
+- installs and starts `3speak-mcp.service` (127.0.0.1:4100), the daily
+  backup timer (`data/backups/`, keeps 7) and the health timer,
 - installs the nginx vhost (HTTP only) and reloads nginx.
 
 ## 2. TLS
@@ -27,12 +28,13 @@ sudo certbot renew --dry-run
 curl -s https://mcp.3speak.tv/health
 ```
 
-## 3. Cloudflare
+## 3. HiveSigner login (optional)
 
-Connector requests from OpenAI and Anthropic must not be challenged. For
-`mcp.3speak.tv` add a WAF custom rule "Skip" (all remaining custom rules, rate
-limiting, managed rules, Super Bot Fight Mode) and make sure Bot Fight Mode does
-not apply to it. SSL mode must be Full (strict) once certbot is done.
+`threespeak` is already a HiveSigner app, but its `redirect_uris` (in the
+account's posting_json_metadata profile) must include
+`https://mcp.3speak.tv/oauth/hivesigner/callback`. Add it with the
+`threespeak` posting key, then uncomment `HIVESIGNER_APP=threespeak` in
+`/srv/3speak-mcp/.env` and `sudo systemctl restart 3speak-mcp`.
 
 ## 4. Updates
 
@@ -46,7 +48,10 @@ Pending actions are in SQLite, so restarts do not drop them.
 ## Ops
 
 - Logs: `journalctl -u 3speak-mcp -f` (tool, account, latency, errors; no tokens or bodies)
-- Health: `GET /health` (also shows which Hive nodes are up)
+- Health: `GET /health` (also shows which Hive nodes are up). `3speak-mcp-health.timer`
+  checks it every 2 min through Cloudflare and posts to Discord after 2 failures
+  in a row, on recovery, and when all Hive nodes fail. Run once by hand:
+  `sudo systemctl start 3speak-mcp-health && journalctl -u 3speak-mcp-health -n 3`
 - Backups: `systemctl list-timers 3speak-mcp-backup.timer`, files in `/srv/3speak-mcp/data/backups/`
 - Config: `/srv/3speak-mcp/.env`; list keys without values: `sudo grep -oE '^[A-Z0-9_]+=' /srv/3speak-mcp/.env`
 

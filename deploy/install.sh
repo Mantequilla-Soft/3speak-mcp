@@ -38,9 +38,10 @@ if [[ ! -f $APP/.env ]]; then
       echo "DB_PATH=$APP/data/mcp.sqlite"
       echo "TOKEN_PEPPER=$(head -c 48 /dev/urandom | base64 | tr -dc 'A-Za-z0-9' | head -c 64)"
       echo "TRANSFER_CAP_HIVE=1000"
-      echo "TRANSFER_CAP_HBD=1000"
+      echo "TRANSFER_CAP_HBD=100"
       echo "ACTIONS_PER_HOUR=10"
-      echo "# HIVESIGNER_APP=  (Hive account registered as a HiveSigner app; enables the HiveSigner login button)"
+      echo "# Enable once threespeak's HiveSigner redirect_uris include https://mcp.3speak.tv/oauth/hivesigner/callback"
+      echo "# HIVESIGNER_APP=threespeak"
     } > "$APP/.env" )
   chown mcp:mcp "$APP/.env"
   chmod 600 "$APP/.env"
@@ -49,13 +50,25 @@ else
   echo "kept existing $APP/.env"
 fi
 
+# Secrets kept out of git (deploy/secrets.env, mode 600): add any missing keys.
+if [[ -f $SRC/deploy/secrets.env ]]; then
+  while IFS= read -r line; do
+    key="${line%%=*}"
+    [[ -z $key || $key == \#* ]] && continue
+    grep -q "^$key=" "$APP/.env" || { echo "$line" >> "$APP/.env"; echo "added $key to .env"; }
+  done < "$SRC/deploy/secrets.env"
+fi
+
 echo "== systemd"
 install -m 644 "$SRC/deploy/3speak-mcp.service" /etc/systemd/system/3speak-mcp.service
 install -m 644 "$SRC/deploy/3speak-mcp-backup.service" /etc/systemd/system/3speak-mcp-backup.service
 install -m 644 "$SRC/deploy/3speak-mcp-backup.timer" /etc/systemd/system/3speak-mcp-backup.timer
+install -m 644 "$SRC/deploy/3speak-mcp-health.service" /etc/systemd/system/3speak-mcp-health.service
+install -m 644 "$SRC/deploy/3speak-mcp-health.timer" /etc/systemd/system/3speak-mcp-health.timer
 systemctl daemon-reload
 systemctl enable --now 3speak-mcp.service
 systemctl enable --now 3speak-mcp-backup.timer
+systemctl enable --now 3speak-mcp-health.timer
 systemctl restart 3speak-mcp.service
 sleep 2
 curl -fsS http://127.0.0.1:4100/health && echo
