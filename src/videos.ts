@@ -1,6 +1,6 @@
 import { config } from "./config.js";
 import { cached, fetchJson } from "./http.js";
-import { getAccountPosts, is3SpeakPost, normalizeAccountName, type BridgePost } from "./hive.js";
+import { getAccountPosts, getPostStats, is3SpeakPost, normalizeAccountName, type BridgePost, type PostStats } from "./hive.js";
 
 // Normalized video record returned by every tool. Checker routes return several
 // slightly different shapes; everything goes through toVideo().
@@ -15,9 +15,12 @@ export type Video = {
   url: string;
   embed: string;
   tags?: string[];
+  // from the Hive post (see withStats)
   votes?: number;
   comments?: number;
-  payout_hive?: number;
+  payout_hbd?: number;
+  payout_pending?: boolean;
+  payout_at?: string | null;
   short?: boolean;
 };
 
@@ -62,7 +65,6 @@ export function toVideo(v: any): Video | null {
   const author = String(v.hive_author || v.owner || v.author || "");
   const permlink = String(v.hive_permlink || v.permlink || "");
   if (!author || !permlink) return null;
-  const stats = v.stats || {};
   const isShort = v.short === true;
   return {
     author,
@@ -76,9 +78,6 @@ export function toVideo(v: any): Video | null {
     ...(isShort ? { short: true } : {}),
     embed: embedUrl(author, permlink),
     tags: tagsOf(v),
-    votes: typeof stats.num_votes === "number" ? stats.num_votes : undefined,
-    comments: typeof stats.num_comments === "number" ? stats.num_comments : undefined,
-    payout_hive: typeof stats.total_hive_reward === "number" ? stats.total_hive_reward : undefined,
   };
 }
 
@@ -175,7 +174,13 @@ export async function channelCounts(username: string): Promise<{ videos?: number
   }
 }
 
-export type VideoDetails = Video & { description: string | null; community: string | null; language: string | null };
+export type VideoDetails = Video & {
+  description: string | null;
+  community: string | null;
+  language: string | null;
+  top_voters?: string[];
+  beneficiaries?: { account: string; percent: number }[];
+};
 
 export async function videoDetails(author: string, permlink: string): Promise<VideoDetails | null> {
   let r: any;
@@ -190,8 +195,11 @@ export async function videoDetails(author: string, permlink: string): Promise<Vi
   // new-style records carry the Hive post body, which starts with the embed URL
   const rawDesc = typeof r.description === "string" ? r.description : typeof r.hive_body === "string" ? r.hive_body : "";
   const desc = rawDesc.replace(/^\s*https:\/\/play\.3speak\.tv\/embed\?v=\S+\s*/, "").trim();
+  const st = await getPostStats(v.author, v.permlink).catch(() => null);
   return {
-    ...v,
+    ...applyStats(v, st),
+    top_voters: st?.top_voters,
+    beneficiaries: st?.beneficiaries,
     description: desc ? (desc.length > 1500 ? desc.slice(0, 1500) + "…" : desc) : null,
     community: r.community_title || null,
     language: r.language || null,
@@ -239,8 +247,6 @@ async function channelVideosFromHive(username: string, want: number): Promise<Vi
           thumbnail: httpsImage(img),
           url: watchUrl(p.author, p.permlink),
           embed: embedUrl(p.author, p.permlink),
-          comments: p.children,
-          payout_hive: undefined,
         });
         if (out.length >= want) break;
       }
@@ -249,6 +255,31 @@ async function channelVideosFromHive(username: string, want: number): Promise<Vi
     }
     return out;
   });
+}
+
+// --- Hive post stats ---------------------------------------------------------------
+
+function applyStats(v: Video, st: PostStats | null): Video {
+  if (!st) return v;
+  return { ...v, votes: st.votes, comments: st.comments, payout_hbd: st.payout_hbd, payout_pending: !st.paid_out, payout_at: st.payout_at };
+}
+
+/**
+ * Adds votes, comments and rewards from each video's Hive post. Cached per
+ * post; a node failure just leaves the stats out.
+ */
+export async function withStats(videos: Video[], concurrency = 6): Promise<Video[]> {
+  const out = [...videos];
+  let next = 0;
+  const worker = async () => {
+    while (next < out.length) {
+      const i = next++;
+      const st = await getPostStats(out[i].author, out[i].permlink).catch(() => null);
+      out[i] = applyStats(out[i], st);
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(concurrency, out.length) }, worker));
+  return out;
 }
 
 // --- parsing user input ---------------------------------------------------------

@@ -240,3 +240,19 @@ test("confirmOnChain matches a real op from account history", async () => {
     .run(id2, acct, JSON.stringify([entry.op]), created + 3600, created + 4200);
   assert.equal((await confirmOnChain(getAction(id2))).status, "submitted");
 });
+
+test("any Hive post: get_post, get_comments, account_posts", async () => {
+  const post = await call(null, "get_post", { url: "https://peakd.com/@tibfox/scary-times-turns-out-hope-wasnt-enough" }, "/mcp");
+  assert.ok(!post.isError, text(post));
+  assert.equal(post.structuredContent.post.is_3speak_video, false);
+  assert.match(text(post), /votes · \d+ comments/);
+  const com = await call(null, "get_comments", { url: "https://ecency.com/hive-139531/@tibfox/tibbi-talks-why-do-we-have-142", limit: 5 }, "/mcp");
+  assert.ok(!com.isError, text(com));
+  assert.ok(com.structuredContent.total > 0 && com.structuredContent.comments.length > 0);
+  const mine = await call(null, "account_posts", {}, "/mcp");
+  assert.equal(mine.isError, true, "no username and not signed in");
+  const theirs = await call(null, "account_posts", { username: "tibfox", sort: "comments", limit: 2 }, "/mcp");
+  assert.ok(theirs.structuredContent.posts.every((p) => p.parent));
+  const vids = await call(null, "channel_videos", { username: "tibfox", limit: 2 }, "/mcp");
+  assert.ok(vids.structuredContent.videos.every((v) => typeof v.votes === "number" && typeof v.payout_hbd === "number"));
+});

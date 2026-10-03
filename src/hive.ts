@@ -163,3 +163,40 @@ export async function getRecentOps(account: string, limit = 50): Promise<History
   ]);
   return res.map(([, e]) => e);
 }
+
+// --- post stats (votes, comments, rewards) -----------------------------------------
+
+export type PostStats = {
+  votes: number;
+  comments: number;
+  /** total post value in HBD: pending if not paid out yet, else author + curators */
+  payout_hbd: number;
+  paid_out: boolean;
+  payout_at: string | null;
+  top_voters: string[];
+  beneficiaries: { account: string; percent: number }[];
+};
+
+export async function getPostStats(author: string, permlink: string): Promise<PostStats | null> {
+  return cached(`stats:${author}/${permlink}`, 60_000, async () => {
+    const p = await hiveCall<any>("bridge.get_post", { author, permlink, observer: "" }).catch((e) => {
+      if (e instanceof HiveRpcError) return null; // post not found
+      throw e;
+    });
+    if (!p || p.author !== author) return null;
+    const votes: { voter: string; rshares: number | string }[] = p.active_votes || [];
+    return {
+      votes: p.stats?.total_votes ?? votes.length,
+      comments: p.children ?? 0,
+      payout_hbd: Number(p.payout) || 0,
+      paid_out: !!p.is_paidout,
+      payout_at: p.payout_at ? p.payout_at + "Z" : null,
+      top_voters: [...votes]
+        .sort((a, b) => Number(b.rshares) - Number(a.rshares))
+        .filter((v) => Number(v.rshares) > 0)
+        .slice(0, 5)
+        .map((v) => v.voter),
+      beneficiaries: (p.beneficiaries || []).map((b: any) => ({ account: b.account, percent: b.weight / 100 })),
+    };
+  });
+}

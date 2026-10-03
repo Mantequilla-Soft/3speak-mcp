@@ -12,6 +12,9 @@ type Video = {
   url: string;
   embed: string;
   short?: boolean;
+  votes?: number;
+  comments?: number;
+  payout_hbd?: number;
 };
 type ActionView = {
   id: string;
@@ -144,6 +147,9 @@ function renderVideos(sc: { heading: string; videos: Video[]; single?: boolean }
       el("div", { class: "thumb" }, img ?? el("div", { class: "noimg" }, "▶"), v.duration ? el("span", { class: "dur" }, v.duration) : null),
       el("div", { class: "title" }, v.title),
       el("div", { class: "meta" }, `@${v.author}` + (v.views != null ? ` · ${v.views} views` : "") + (v.date ? ` · ${v.date.slice(0, 10)}` : "")),
+      v.votes != null
+        ? el("div", { class: "meta" }, `▲ ${v.votes} · 💬 ${v.comments ?? 0}` + (v.payout_hbd != null ? ` · ${v.payout_hbd.toFixed(2)} HBD` : ""))
+        : null,
     );
     card.addEventListener("click", () => play(player, v));
     grid.append(card);
