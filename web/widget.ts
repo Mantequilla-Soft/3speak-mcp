@@ -1,5 +1,6 @@
 // MCP Apps view for 3Speak tool results. Talks to the host (ChatGPT, Claude)
-// over the MCP Apps postMessage bridge, with window.openai as a fallback.
+// through the MCP Apps SDK, with window.openai as a ChatGPT fallback.
+import { App } from "@modelcontextprotocol/ext-apps/app-with-deps";
 
 type Video = {
   author: string;
@@ -43,44 +44,19 @@ const root = document.getElementById("root")!;
 const PUBLIC_URL = window.__MCP_PUBLIC_URL;
 
 // ---- bridge --------------------------------------------------------------------
+// The official MCP Apps client: handshake, pings, auto-resize after init.
 
-let nextId = 1;
-const pending = new Map<number, (v: any) => void>();
-
-function post(msg: object) {
-  window.parent.postMessage({ jsonrpc: "2.0", ...msg }, "*");
-}
-function request(method: string, params: object): Promise<any> {
-  const id = nextId++;
-  post({ id, method, params });
-  return new Promise((resolve) => {
-    pending.set(id, resolve);
-    setTimeout(() => pending.has(id) && (pending.delete(id), resolve(undefined)), 4000);
-  });
-}
-
-window.addEventListener("message", (ev) => {
-  if (ev.source !== window.parent) return;
-  const m = ev.data;
-  if (!m || m.jsonrpc !== "2.0") return;
-  if (m.id !== undefined && pending.has(m.id)) {
-    pending.get(m.id)!(m.result ?? m.error);
-    pending.delete(m.id);
-    return;
-  }
-  if (m.method === "ui/notifications/tool-result") render(m.params?.structuredContent);
-  if (m.method === "ui/notifications/host-context-changed" && m.params?.theme) applyTheme(m.params.theme);
-});
+const app = new App({ name: "3speak-widget", version: "2.0.0" }, {}, { autoResize: true });
+app.ontoolresult = (r) => render(r.structuredContent as Structured | undefined);
+app.onhostcontextchanged = (c) => c.theme && applyTheme(c.theme);
 
 async function init() {
-  const res = await request("ui/initialize", {
-    appInfo: { name: "3speak-widget", version: "1.0.0" },
-    appCapabilities: {},
-    protocolVersion: "2026-01-26",
-  });
-  if (res && !res.code) {
-    post({ method: "ui/notifications/initialized", params: {} });
-    if (res.hostContext?.theme) applyTheme(res.hostContext.theme);
+  try {
+    await app.connect();
+    const theme = app.getHostContext()?.theme;
+    if (theme) applyTheme(theme);
+  } catch (e) {
+    console.warn("[3speak widget] MCP Apps handshake failed", e);
   }
   // ChatGPT also exposes the result directly.
   if (window.openai?.toolOutput) render(window.openai.toolOutput);
@@ -93,21 +69,15 @@ function applyTheme(theme: string) {
 
 async function openLink(url: string) {
   if (!/^https:\/\//.test(url)) return;
-  const r = await request("ui/open-link", { url });
-  if (r === undefined || r?.isError || r?.code) {
+  const r = await app.openLink({ url }).catch(() => ({ isError: true }));
+  if (r?.isError) {
     if (window.openai?.openExternal) window.openai.openExternal({ href: url });
     else window.open(url, "_blank", "noopener");
   }
 }
 
-let lastHeight = 0;
-function reportSize() {
-  const h = Math.ceil(document.documentElement.scrollHeight);
-  if (Math.abs(h - lastHeight) < 2) return;
-  lastHeight = h;
-  post({ method: "ui/notifications/size-changed", params: { height: h } });
-}
-new ResizeObserver(reportSize).observe(document.body);
+// autoResize watches the document; nothing to do by hand
+function reportSize() {}
 
 // ---- rendering -------------------------------------------------------------------
 

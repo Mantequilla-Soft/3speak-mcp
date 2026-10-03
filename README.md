@@ -27,7 +27,7 @@ Signed in, prepare only (user signs): `prepare_transfer` (Active key),
 `prepare_vote` and `prepare_comment` (Posting, any Hive post or comment),
 `prepare_follow` (Posting).
 
-All video tools render one MCP Apps widget (`ui://3speak/widget-v2.html`):
+All video tools render one MCP Apps widget (`ui://3speak/widget-v3.html`):
 cards with an inline `play.3speak.tv` player. Prepare tools render an action
 card whose button opens `/sign/<id>`.
 
