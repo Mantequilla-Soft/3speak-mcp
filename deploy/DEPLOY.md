@@ -13,7 +13,8 @@ It:
 - copies Node 22 to `/opt/node22`,
 - creates the system user `mcp` with home `/srv/3speak-mcp`,
 - syncs and builds the code there as `mcp`,
-- generates `/srv/3speak-mcp/.env` (mode 600, random `TOKEN_PEPPER`, never printed),
+- generates `/srv/3speak-mcp/.env` (mode 600, random `TOKEN_PEPPER`, never printed)
+  and sets the decided values (caps 1000 HIVE / 100 HBD, `HIVESIGNER_APP=threespeak`) on every run,
 - adds the Discord webhook from `deploy/secrets.env` (gitignored, mode 600) to `.env`,
 - installs and starts `3speak-mcp.service` (127.0.0.1:4100), the daily
   backup timer (`data/backups/`, keeps 7) and the health timer,
@@ -28,13 +29,11 @@ sudo certbot renew --dry-run
 curl -s https://mcp.3speak.tv/health
 ```
 
-## 3. HiveSigner login (optional)
+## 3. HiveSigner login
 
-`threespeak` is already a HiveSigner app, but its `redirect_uris` (in the
-account's posting_json_metadata profile) must include
-`https://mcp.3speak.tv/oauth/hivesigner/callback`. Add it with the
-`threespeak` posting key, then uncomment `HIVESIGNER_APP=threespeak` in
-`/srv/3speak-mcp/.env` and `sudo systemctl restart 3speak-mcp`.
+Enabled (`HIVESIGNER_APP=threespeak`). It works because `threespeak`'s HiveSigner
+`redirect_uris` include `https://mcp.3speak.tv/oauth/hivesigner/callback`; keep
+that entry if the list is edited again.
 
 ## 4. Updates
 

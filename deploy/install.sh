@@ -37,11 +37,7 @@ if [[ ! -f $APP/.env ]]; then
       echo "PORT=4100"
       echo "DB_PATH=$APP/data/mcp.sqlite"
       echo "TOKEN_PEPPER=$(head -c 48 /dev/urandom | base64 | tr -dc 'A-Za-z0-9' | head -c 64)"
-      echo "TRANSFER_CAP_HIVE=1000"
-      echo "TRANSFER_CAP_HBD=100"
       echo "ACTIONS_PER_HOUR=10"
-      echo "# Enable once threespeak's HiveSigner redirect_uris include https://mcp.3speak.tv/oauth/hivesigner/callback"
-      echo "# HIVESIGNER_APP=threespeak"
     } > "$APP/.env" )
   chown mcp:mcp "$APP/.env"
   chmod 600 "$APP/.env"
@@ -49,6 +45,15 @@ if [[ ! -f $APP/.env ]]; then
 else
   echo "kept existing $APP/.env"
 fi
+
+# Settings the owner decided (2026-10-03). Applied on every run so an
+# existing .env follows them too.
+set_key() {
+  if grep -q "^$1=" "$APP/.env"; then sed -i "s|^$1=.*|$1=$2|" "$APP/.env"; else echo "$1=$2" >> "$APP/.env"; fi
+}
+set_key TRANSFER_CAP_HIVE 1000
+set_key TRANSFER_CAP_HBD 100
+set_key HIVESIGNER_APP threespeak   # threespeak's redirect_uris include /oauth/hivesigner/callback
 
 # Secrets kept out of git (deploy/secrets.env, mode 600): add any missing keys.
 if [[ -f $SRC/deploy/secrets.env ]]; then
