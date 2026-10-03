@@ -1,0 +1,258 @@
+import { vestsToHp } from "./chain.js";
+import { blockAt, haf, naiAmount, opTypeIds, opTypes, round } from "./hafclient.js";
+import { UserError } from "./timerange.js";
+
+// HAF REST APIs (hafah-api, balance-api, hafbe-api) on public nodes:
+// chain-wide queries the classic node APIs cannot answer, e.g. rich lists,
+// all operations of a type in a time range, daily/monthly chain statistics.
+
+// ---- rich list ------------------------------------------------------------------------
+
+export async function richList(asset: "HIVE" | "HBD" | "HP", where: "liquid" | "savings", page: number, pageSize: number) {
+  const coin = asset === "HP" ? "VESTS" : asset;
+  const type = where === "savings" && asset !== "HP" ? "savings_balance" : "balance";
+  const r = await haf<any>(`/balance-api/top-holders?coin-type=${coin}&balance-type=${type}&page=${page}&page-size=${pageSize}`, 300_000);
+  const holders = await Promise.all(
+    (r.holders_result || []).map(async (h: any) => ({
+      rank: h.rank,
+      account: h.account,
+      amount: asset === "HP" ? Math.round(await vestsToHp(Number(h.value) / 1e6)) : round(Number(h.value) / 1000),
+    })),
+  );
+  return { asset, where: asset === "HP" ? "own Hive Power (not counting delegations)" : where, total_accounts: r.total_accounts, page, holders };
+}
+
+// ---- operations in a time range ---------------------------------------------------------
+
+export type OpRow = { timestamp: string; block: number; trx_id: string; type: string; value: any };
+
+/**
+ * All operations of the given types between two times (chain-wide, or only
+ * those touching `account`), oldest first, up to `maxOps`. Walks the range in
+ * 2000-block slices (the API limit), 4 slices at a time.
+ */
+export async function operationsInRange(types: string[], from: Date, to: Date, maxOps: number, account?: string) {
+  const ids = await opTypeIds(types);
+  const fromBlock = await blockAt(from);
+  const toBlock = await blockAt(to);
+  if (toBlock - fromBlock > 28800 * 31) throw new UserError("Time range too long for listing single operations: at most 31 days. Use hive_chain_stats for longer periods.");
+  const slices: [number, number][] = [];
+  for (let b = fromBlock; b <= toBlock; b += 2000) slices.push([b, Math.min(b + 1999, toBlock)]);
+  const results: OpRow[][] = new Array(slices.length);
+  let total = 0;
+  let truncated = false;
+  let next = 0;
+  const worker = async () => {
+    while (next < slices.length && !truncated) {
+      const i = next++;
+      const [a, b] = slices[i];
+      const rows: OpRow[] = [];
+      let begin: string | undefined;
+      let start = a;
+      for (;;) {
+        const q = `from-block=${start}&to-block=${b}&operation-types=${ids.join(",")}&page-size=10000${begin ? `&operation-begin=${begin}` : ""}`;
+        const r = await haf<any>(`/hafah-api/operations?${q}`, 600_000);
+        for (const o of r.ops || []) {
+          const v = o.op?.value ?? {};
+          if (account && !JSON.stringify(v).includes(`"${account}"`)) continue;
+          rows.push({ timestamp: o.timestamp + "Z", block: o.block, trx_id: o.trx_id, type: String(o.op?.type || "").replace(/_operation$/, ""), value: v });
+        }
+        if ((r.ops || []).length < 10000 || !r.next_operation_begin || r.next_block_range_begin > b) break;
+        begin = r.next_operation_begin;
+        start = r.next_block_range_begin;
+      }
+      results[i] = rows;
+      total += rows.length;
+      if (total >= maxOps) truncated = true;
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(4, slices.length) }, worker));
+  const all = results.filter(Boolean).flat().sort((x, y) => x.block - y.block);
+  return { from_block: fromBlock, to_block: toBlock, ops: all.slice(0, maxOps), truncated: truncated || all.length > maxOps };
+}
+
+const ACCOUNT_KEYS = ["from", "account", "voter", "author", "creator", "owner", "delegator", "curator", "producer", "follower"];
+
+/** Totals for a list of operations: count per type, sums per asset, top accounts. */
+export async function summarizeOps(ops: OpRow[]) {
+  const perType: Record<string, number> = {};
+  const sums: Record<string, number> = {};
+  const byAccount = new Map<string, { count: number; sums: Record<string, number> }>();
+  for (const o of ops) {
+    perType[o.type] = (perType[o.type] ?? 0) + 1;
+    const key = ACCOUNT_KEYS.find((k) => typeof o.value[k] === "string") ?? null;
+    const acct = key ? o.value[key] : (o.value.required_posting_auths?.[0] ?? o.value.required_auths?.[0] ?? null);
+    const amountField = ["amount", "vesting_shares", "reward", "hbd_payout", "hive_payout", "vesting_payout", "payment"].find((k) => o.value[k] && typeof o.value[k] === "object");
+    const entry = acct ? (byAccount.get(acct) ?? { count: 0, sums: {} }) : null;
+    if (entry) entry.count++;
+    if (amountField) {
+      const { amount, symbol } = naiAmount(o.value[amountField]);
+      const s = symbol === "VESTS" ? "HP" : symbol;
+      const v = symbol === "VESTS" ? await vestsToHp(amount) : amount;
+      sums[s] = (sums[s] ?? 0) + v;
+      if (entry) entry.sums[s] = (entry.sums[s] ?? 0) + v;
+    }
+    if (entry && acct) byAccount.set(acct, entry);
+  }
+  const mainAsset = Object.keys(sums)[0];
+  const top = [...byAccount.entries()]
+    .sort((a, b) => (mainAsset ? (b[1].sums[mainAsset] ?? 0) - (a[1].sums[mainAsset] ?? 0) : 0) || b[1].count - a[1].count)
+    .slice(0, 20)
+    .map(([account, v]) => ({ account, count: v.count, ...Object.fromEntries(Object.entries(v.sums).map(([k, x]) => [k, round(x)])) }));
+  return {
+    count: ops.length,
+    per_type: perType,
+    totals: Object.fromEntries(Object.entries(sums).map(([k, v]) => [k, round(v)])),
+    unique_accounts: byAccount.size,
+    top_accounts: top,
+  };
+}
+
+/** Compact op for display: amounts as "1.000 HIVE", VESTS left as is. */
+export function compactOp(o: OpRow): Record<string, unknown> {
+  const out: Record<string, unknown> = { time: o.timestamp, type: o.type };
+  for (const [k, v] of Object.entries(o.value)) {
+    if (v && typeof v === "object" && "nai" in (v as any)) {
+      const { amount, symbol } = naiAmount(v);
+      out[k] = `${amount} ${symbol}`;
+    } else if (typeof v === "string" && v.length > 200) out[k] = v.slice(0, 200) + "…";
+    else out[k] = v;
+  }
+  out.trx = o.trx_id;
+  return out;
+}
+
+// ---- aggregated chain statistics ----------------------------------------------------------
+
+export type Granularity = "daily" | "monthly" | "yearly";
+
+function periodOf(d: Date, g: Granularity): string {
+  const iso = d.toISOString();
+  return g === "daily" ? iso.slice(0, 10) : g === "monthly" ? iso.slice(0, 7) : iso.slice(0, 4);
+}
+
+/**
+ * The two APIs date their buckets differently: hafbe-api by the bucket END
+ * (plus a running bucket stamped with the current time), balance-api by the
+ * bucket START. Both become the period the numbers cover, e.g. "2026-10-02".
+ */
+function relabel(rows: any[], g: Granularity, style: "end" | "start", from: Date, to: Date) {
+  const now = periodOf(new Date(), g);
+  const out = rows.map((r) => {
+    const d = new Date(String(r.date).endsWith("Z") ? r.date : r.date + "Z");
+    const atMidnight = /T00:00:00(\.0+)?Z?$/.test(String(r.date));
+    const period = style === "end" && atMidnight ? periodOf(new Date(d.getTime() - 1), g) : periodOf(d, g);
+    return { ...r, date: period, ...(period === now ? { partial: true } : {}) };
+  });
+  const lo = periodOf(from, g);
+  const hi = periodOf(to, g);
+  const seen = new Set<string>();
+  return out.filter((r) => r.date >= lo && r.date <= hi && !seen.has(r.date) && seen.add(r.date));
+}
+
+export async function chainStats(kind: string, granularity: Granularity, from: Date, to: Date, opNames?: string[]) {
+  const rows = await chainStatsRaw(kind, granularity, from, to, opNames);
+  const style = ["operations", "transactions", "new_accounts", "hbd"].includes(kind) ? "end" : "start";
+  return relabel(rows, granularity, style, from, to);
+}
+
+async function chainStatsRaw(kind: string, granularity: Granularity, from: Date, to: Date, opNames?: string[]): Promise<any[]> {
+  // one extra bucket on each side so relabelled edges are complete
+  const pad = granularity === "daily" ? 86400_000 : granularity === "monthly" ? 31 * 86400_000 : 366 * 86400_000;
+  const fromBlock = await blockAt(new Date(from.getTime() - pad));
+  const toBlock = await blockAt(new Date(Math.min(Date.now(), to.getTime() + pad)));
+  const range = `granularity=${granularity}&direction=asc&from-block=${fromBlock}&to-block=${toBlock}`;
+  switch (kind) {
+    case "operations": {
+      const { byId } = await opTypes();
+      const ids = opNames?.length ? await opTypeIds(opNames) : [];
+      const r = await haf<any[]>(`/hafbe-api/operation-type-statistics?${range}${ids.length ? `&op-types=${ids.join(",")}` : ""}`, 300_000);
+      return r.map((row) => ({
+        date: row.date,
+        transactions: row.total_transactions,
+        operations: row.total_operations,
+        ...Object.fromEntries((row.operations || []).map((o: any) => [byId.get(o.op_type_id) ?? `op${o.op_type_id}`, o.op_count])),
+      }));
+    }
+    case "transactions":
+      return haf<any[]>(`/hafbe-api/transaction-statistics?${range}`, 300_000);
+    case "new_accounts": {
+      const r = await haf<any[]>(`/hafbe-api/total_wallet_addresses?${range}`, 300_000);
+      return r.map((x) => ({ date: x.date, new_accounts: x.new_wallets, total_accounts: x.total_wallets }));
+    }
+    case "power_ups_downs": {
+      const r = await haf<any[]>(`/balance-api/vesting-stats?${range}`, 300_000);
+      return Promise.all(
+        r.map(async (x) => ({
+          date: x.date,
+          power_ups: x.power_up_count,
+          power_up_hive: round(naiAmount(x.power_up_hive).amount),
+          power_downs_started: x.power_down_init_count,
+          power_down_started_hp: Math.round(await vestsToHp(naiAmount(x.power_down_init_vests).amount)),
+          power_down_payouts: x.power_down_fill_count,
+          power_down_paid_hive: round(naiAmount(x.power_down_fill_hive).amount),
+        })),
+      );
+    }
+    case "transfers_hive":
+    case "transfers_hbd": {
+      const coin = kind === "transfers_hive" ? "HIVE" : "HBD";
+      const r = await haf<any[]>(`/balance-api/transfer-statistics?coin-type=${coin}&${range}`, 300_000);
+      return r.map((x) => {
+        const row: Record<string, unknown> = { date: String(x.date) };
+        for (const [k, v] of Object.entries(x)) if (k !== "date") row[k] = v && typeof v === "object" && "nai" in (v as any) ? round(naiAmount(v).amount) : v;
+        return row;
+      });
+    }
+    case "hbd": {
+      // snapshots at the bucket end; amounts in thousandths
+      const r = await haf<any[]>(`/hafbe-api/hbd/status?${range}`, 300_000);
+      return r.map((x) => ({
+        date: x.period,
+        hbd_supply: round(Number(x.hbd_supply) / 1000),
+        virtual_supply_hive: round(Number(x.virtual_supply) / 1000),
+        debt_ratio_percent: Number(x.debt_ratio_pct),
+        hbd_savings_interest_percent: Number(x.hbd_interest_rate) / 100,
+      }));
+    }
+  }
+  throw new UserError(`Unknown statistic "${kind}"`);
+}
+
+// ---- one account's wallet ---------------------------------------------------------------------
+
+export async function accountWallet(account: string, months: number) {
+  const [bal, dels, rec] = await Promise.all([
+    haf<any>(`/balance-api/accounts/${account}/balances`, 30_000),
+    haf<any>(`/balance-api/accounts/${account}/delegations`, 30_000).catch(() => null),
+    haf<any>(`/balance-api/accounts/${account}/recurrent-transfers`, 30_000).catch(() => null),
+  ]);
+  const hp = async (vests: string | number) => round(await vestsToHp(Number(vests) / 1e6));
+  const history = async (coin: "HIVE" | "HBD" | "VESTS") => {
+    const r = await haf<any[]>(`/balance-api/accounts/${account}/aggregated-history?coin-type=${coin}&granularity=monthly&direction=desc`, 600_000);
+    return Promise.all(
+      r.slice(0, months).map(async (x) => {
+        const conv = async (v: string) => (coin === "VESTS" ? await hp(v) : round(Number(v) / 1000));
+        return { month: x.date.slice(0, 7), balance: await conv(x.balance.balance), savings: coin === "VESTS" ? undefined : await conv(x.balance.savings_balance) };
+      }),
+    );
+  };
+  const [hiveH, hbdH, hpH] = await Promise.all([history("HIVE"), history("HBD"), history("VESTS")]);
+  return {
+    account,
+    hive: round(bal.hive_balance / 1000),
+    hbd: round(bal.hbd_balance / 1000),
+    hive_savings: round(bal.hive_savings / 1000),
+    hbd_savings: round(bal.hbd_savings / 1000),
+    hp_own: await hp(bal.vesting_shares),
+    hp_delegated_out: await hp(bal.delegated_vests),
+    hp_received: await hp(bal.received_vests),
+    powering_down_per_week_hp: await hp(bal.vesting_withdraw_rate),
+    lifetime_curation_rewards_hp: round(Number(bal.curation_rewards) / 1000),
+    lifetime_author_rewards_hp: round(Number(bal.posting_rewards) / 1000),
+    delegations_out: (dels?.outgoing_delegations || []).length ? await Promise.all((dels.outgoing_delegations || []).slice(0, 50).map(async (d: any) => ({ to: d.delegatee, hp: await hp(d.amount) }))) : [],
+    delegations_in: (dels?.incoming_delegations || []).length ? await Promise.all((dels.incoming_delegations || []).slice(0, 50).map(async (d: any) => ({ from: d.delegator, hp: await hp(d.amount) }))) : [],
+    recurrent_transfers: (rec?.outgoing_recurrent_transfers || []).slice(0, 50),
+    monthly_history: hiveH.map((h, i) => ({ month: h.month, hive: h.balance, hive_savings: h.savings, hbd: hbdH[i]?.balance, hbd_savings: hbdH[i]?.savings, hp: hpH[i]?.balance })),
+  };
+}

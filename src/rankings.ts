@@ -86,15 +86,16 @@ export type CreatorPostStats = {
 };
 
 /**
- * Totals over the creator's videos published since `since` (null = all time,
- * capped at the latest 200): comments, votes and rewards (post value in HBD,
+ * Totals over the creator's videos published between `since` and `until`
+ * (null = open end; reads at most the latest 1000 videos): comments, votes and rewards (post value in HBD,
  * author + curators, pending included) from each video's Hive post.
  */
-export async function creatorPostStats(user: string, since: string | null): Promise<CreatorPostStats> {
-  return cached(`cstats:${user}:${since}`, config.cacheTtlMs, async () => {
+export async function creatorPostStats(user: string, since: string | null, until: string | null = null): Promise<CreatorPostStats> {
+  return cached(`cstats:${user}:${since}:${until}`, config.cacheTtlMs, async () => {
     const sinceMs = since ? Date.parse(since) : 0;
+    const untilMs = until ? Date.parse(until) : Infinity;
     const vids: Video[] = [];
-    for (let offset = 0; offset < 200; offset += 50) {
+    for (let offset = 0; offset < 1000; offset += 50) {
       const r = await fetchJson<any>(`${config.checkerUrl}/api/my-videos?username=${user}&limit=50&offset=${offset}&status=published&sort=newest`);
       const page = (r?.data?.videos || []).filter((v: any) => v.status === "published" && v.unlisted !== true && v.listed_on_3speak !== false);
       let older = false;
@@ -105,7 +106,7 @@ export async function creatorPostStats(user: string, since: string | null): Prom
           older = true;
           break;
         }
-        vids.push(v);
+        if (!v.date || Date.parse(v.date) <= untilMs) vids.push(v);
       }
       if (older || (r?.data?.videos || []).length < 50) break;
     }

@@ -21,6 +21,31 @@ Public, read-only: `search_videos`, `trending_videos`, `new_videos`, `shorts`,
 rewards from the Hive post), plus any Hive post in any format: `get_post`,
 `get_comments`, `account_posts`.
 
+3Speak rankings: `creator_rankings` (leaderboard: watch time, uploads, streams,
+boosts; 7d/30d/365d/all, per topic, optional comments/votes/rewards per
+creator) and `creator_stats` (any period).
+
+Hive statistics (public, read-only; time-based ones take `from`/`to`, `days` or
+`hours`, so a specific day or any range works):
+
+- accounts: `hive_account`, `account_wallet` (incl. monthly balance history),
+  `account_activity` (posts, comments, votes, follows, transfers, rewards,
+  governance; daily series), `onboarded_accounts`, `account_follows`
+- communities: `hive_community` (rules, team, subscribers), `community_posts`,
+  `community_activity`, `community_subscribers`, `search_communities`,
+  `account_communities`
+- chain-wide: `hive_richlist`, `hive_operations` (every op of given types in a
+  range, e.g. today's power-ups or new accounts), `hive_chain_stats`
+  (daily/monthly/yearly op counts, transactions, new accounts, power-ups/downs,
+  transfer volume, HBD supply)
+- governance: `dhf_proposals`, `proposal_voters`, `witnesses`, `witness_voters`
+
+Sources: classic node APIs (condenser, database, bridge) with failover, and the
+HAF REST APIs (`hafah-api`, `balance-api`, `hafbe-api`) on api.hive.blog /
+api.syncad.com (`HAF_NODES`). hafbe dates statistic buckets by their end,
+balance-api by their start; `hive_chain_stats` relabels both to the period the
+numbers cover and marks the running one "so far".
+
 Signed in, read-only: `whoami`, `my_videos`, `my_feed`, `action_status`, plus `logout`.
 
 Signed in, prepare only (user signs): `prepare_transfer` (Active key),

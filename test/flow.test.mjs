@@ -287,3 +287,32 @@ test("prepare_comment and prepare_vote on any post (not only 3Speak)", async () 
   assert.ok(!v.isError, text(v));
   assert.match(v.structuredContent.action.summary, /comment by @tibfox/);
 });
+
+test("time ranges: specific day, last N days, validation", async () => {
+  const { resolveRange } = await import("../dist/timerange.js");
+  const day = resolveRange({ from: "2026-09-28", to: "2026-09-28" }, 30, 366);
+  assert.equal(day.from.toISOString(), "2026-09-28T00:00:00.000Z");
+  assert.equal(day.to.toISOString(), "2026-09-28T23:59:59.999Z");
+  const three = resolveRange({ days: 3 }, 30, 366);
+  assert.ok(Math.abs(three.to - three.from - 3 * 86400e3) < 1000);
+  assert.throws(() => resolveRange({ from: "2026-13-01" }, 30, 366), /not a valid date/);
+  assert.throws(() => resolveRange({ days: 400 }, 30, 366), /at most 366 days/);
+  assert.throws(() => resolveRange({ from: "2026-09-10", to: "2026-09-01" }, 30, 366), /empty/);
+});
+
+test("Hive statistics tools answer (live)", async () => {
+  const ops = await call(null, "hive_operations", { op_types: ["transfer_to_vesting"], hours: 3, list: 1 }, "/mcp");
+  assert.ok(!ops.isError, text(ops));
+  assert.ok(ops.structuredContent.summary.count >= 0);
+  const bad = await call(null, "hive_operations", { op_types: ["no_such_op"], hours: 1 }, "/mcp");
+  assert.match(text(bad), /Unknown operation type/);
+  const rich = await call(null, "hive_richlist", { asset: "HP", limit: 3 }, "/mcp");
+  assert.equal(rich.structuredContent.holders.length, 3);
+  const stats = await call(null, "hive_chain_stats", { stat: "operations", op_types: ["vote"], from: "2026-09-15", to: "2026-09-16" }, "/mcp");
+  assert.deepEqual(stats.structuredContent.rows.map((r) => r.date), ["2026-09-15", "2026-09-16"]);
+  const act = await call(null, "account_activity", { username: "tibfox", from: "2026-09-28", to: "2026-09-28" }, "/mcp");
+  assert.equal(act.structuredContent.posts, 1);
+  const comm = await call(null, "hive_community", { community: "Threespeak" }, "/mcp");
+  assert.equal(comm.structuredContent.name, "hive-181335");
+  assert.ok(comm.structuredContent.admins.length > 0 && comm.structuredContent.rules);
+});
