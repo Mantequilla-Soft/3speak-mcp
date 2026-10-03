@@ -4,3 +4,4 @@ data/
 .env
 *.sqlite*
 deploy/secrets.env
+scripts/.t.mjs
