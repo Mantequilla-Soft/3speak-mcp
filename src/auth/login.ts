@@ -40,6 +40,7 @@ loginRouter.get("/oauth/login", (req: Request, res: Response) => {
     page(
       "Sign in with Hive",
       `<div class="card" id="login" data-req="${esc(id)}" data-has="${esc(config.hiveAuthServer)}">
+  <div class="eyebrow"><span class="dot"></span>hive login</div>
   <h1>Sign in with Hive</h1>
   <p><b>${esc(ar.clientName)}</b> wants to use 3Speak as your Hive account.
   You will return to <b>${esc(hostOf(ar.redirectUri))}</b>.</p>

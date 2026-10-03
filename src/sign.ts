@@ -13,29 +13,39 @@ const limiter = makeLimiter(60_000, 60);
 const ID_RE = /^[A-Za-z0-9_-]{20}$/;
 const trxLink = (id: string) => `https://hivehub.dev/tx/${encodeURIComponent(id)}`;
 
+const KIND: Record<string, string> = { transfer: "transfer", vote: "upvote", comment: "comment", follow: "follow", unfollow: "unfollow" };
+
 function detailsHtml(a: ActionRow): string {
   const rows = JSON.parse(a.details) as [string, string][];
-  return `<dl>${rows.map(([k, v]) => `<dt>${esc(k)}</dt><dd>${esc(v)}</dd>`).join("")}</dl>`;
+  return `<dl>${rows
+    .map(([k, v]) => {
+      const value = k === "Link" ? `<a href="${esc(v)}" target="_blank" rel="noopener noreferrer">${esc(v.replace(/^https?:\/\//, ""))}</a>` : esc(k === "Key" ? v.toLowerCase() : v);
+      return `<dt>${esc(k)}</dt><dd>${value}</dd>`;
+    })
+    .join("")}</dl>`;
 }
+
+const eyebrow = (a: ActionRow, state: string) =>
+  `<div class="eyebrow">${a.status === "pending" || a.status === "submitted" ? '<span class="dot"></span>' : ""}prepared ${esc(KIND[a.kind] ?? a.kind)} · ${esc(state)}</div>`;
 
 function body(a: ActionRow): string {
   if (a.status === "done") {
-    return `<div class="card"><h1>Done</h1><p class="summary">${esc(a.summary)}</p>${detailsHtml(a)}
-<p class="status ok">Confirmed on chain${a.trx_id ? `: <a href="${esc(trxLink(a.trx_id))}" target="_blank" rel="noopener">${esc(a.trx_id.slice(0, 12))}…</a>` : ""}</p>
+    return `<div class="card">${eyebrow(a, "confirmed")}<p class="summary">${esc(a.summary)}</p>${detailsHtml(a)}
+<p class="status ok">confirmed on chain${a.trx_id ? ` · <a href="${esc(trxLink(a.trx_id))}" target="_blank" rel="noopener">tx ${esc(a.trx_id.slice(0, 12))}…</a>` : ""}</p>
 <p class="muted">You can close this tab and go back to the chat.</p></div>`;
   }
   if (a.status === "expired" || a.status === "failed") {
-    return `<div class="card"><h1>This request ${a.status === "expired" ? "expired" : "failed"}</h1><p class="summary">${esc(a.summary)}</p>
-<p>Nothing was signed from this page. Ask the assistant to prepare it again if you still want it.</p></div>`;
+    return `<div class="card">${eyebrow(a, a.status)}<p class="summary">${esc(a.summary)}</p>
+<p class="muted">Nothing was signed from this page. Ask the assistant to prepare it again if you still want it.</p></div>`;
   }
   return `<div class="card" id="sign" data-id="${esc(a.id)}" data-status="${esc(a.status)}">
-<h1>Approve in your wallet</h1>
-<div class="warn">Only approve if YOU asked for this. Check the recipient and amount. An AI assistant prepared this request; text from videos or websites can try to trick it.</div>
-<p class="summary">${esc(a.summary)}</p>
+${eyebrow(a, a.status === "submitted" ? "submitted" : "awaiting signature")}
+<h1 class="summary">${esc(a.summary)}</h1>
 ${detailsHtml(a)}
-<button type="button" class="primary" id="kc-btn">Sign in Hive Keychain</button>
+<div class="warn">Only approve if you asked for this. An AI assistant prepared this request, and text from videos or websites can try to trick it. Check the recipient and the amount.</div>
+<button type="button" class="primary" id="kc-btn">Sign with Hive Keychain</button>
 <a class="btn" id="hs-btn" href="${esc(hivesignerUrl(a))}" rel="noopener noreferrer">Sign with HiveSigner</a>
-<div class="status" id="status" role="status">${a.status === "submitted" ? "Submitted. Waiting for the blockchain to confirm…" : ""}</div>
+<div class="status" id="status" role="status">${a.status === "submitted" ? "submitted · waiting for the blockchain to confirm…" : ""}</div>
 <p class="muted">Expires ${esc(new Date(a.expires_at * 1000).toUTCString())}. It can be signed once.</p>
 </div>`;
 }

@@ -82,7 +82,8 @@ app.use(
 );
 app.use(loginRouter);
 app.use(signRouter);
-app.use("/static", express.static(join(here, "public"), { maxAge: "1h", index: false }));
+// fonts and the logo are also loaded by the widget from the host's sandbox origin
+app.use("/static", express.static(join(here, "public"), { maxAge: "1h", index: false, setHeaders: (res) => res.setHeader("Access-Control-Allow-Origin", "*") }));
 
 // ---- MCP endpoints ----
 // /mcp        works without login; signed-in tools ask the client to log in.
@@ -158,7 +159,7 @@ app.get("/", (_req, res) => {
   res.send(
     page(
       "3Speak MCP",
-      `<div class="card"><h1>3Speak for ChatGPT and Claude</h1>
+      `<div class="card"><div class="eyebrow"><span class="dot"></span>mcp server</div><h1>3Speak for ChatGPT and Claude</h1>
 <p>Search and watch <a href="https://3speak.tv">3Speak</a> videos from your AI assistant. Sign in with your Hive account to see your uploads and feed, and to prepare transfers, votes and follows that <b>you</b> approve in Hive Keychain or HiveSigner.</p>
 <label>ChatGPT connector URL</label><input readonly value="${esc(resourceUrl(MCP_PATH))}">
 <label>Claude connector URL (with Hive sign-in)</label><input readonly value="${esc(resourceUrl(MCP_LOGIN_PATH))}">
@@ -174,12 +175,12 @@ app.get("/privacy", (_req, res) => {
     page(
       "Privacy",
       `<div class="card"><h1>Privacy</h1>
-<p><b>Your keys:</b> this service never asks for, sees or stores a Hive private key. Sign-in works by signing a one-time message in your wallet; actions are signed by you in Hive Keychain or HiveSigner.</p>
-<p><b>What we store:</b> your Hive username; hashes of the access and refresh tokens issued to your AI app (not the tokens themselves); the registration data the AI app sends (its name and redirect address); prepared actions (the operation, its status and transaction id), which can be signed for 10 minutes and are deleted after 7 days.</p>
-<p><b>Logs:</b> tool name, Hive username, timing and errors, kept by the system journal for up to 14 days. No tokens, signatures or message contents are logged.</p>
-<p><b>Public data:</b> video data comes from 3Speak and the public Hive blockchain. Anything you sign goes onto the public blockchain.</p>
-<p><b>Sign out:</b> ask the assistant to sign you out, or remove the connector; tokens can be revoked at any time.</p>
-<p><b>Contact:</b> @tibfox on Hive.</p></div>`,
+<h2>Your keys</h2><p>This service never asks for, sees or stores a Hive private key. Sign-in works by signing a one-time message in your wallet; actions are signed by you in Hive Keychain or HiveSigner.</p>
+<h2>What we store</h2><p>Your Hive username; hashes of the access and refresh tokens issued to your AI app (not the tokens themselves); the registration data the AI app sends (its name and redirect address); prepared actions (the operation, its status and transaction id), which can be signed for 10 minutes and are deleted after 7 days.</p>
+<h2>Logs</h2><p>Tool name, Hive username, timing and errors, kept by the system journal for up to 14 days. No tokens, signatures or message contents are logged.</p>
+<h2>Public data</h2><p>Video data comes from 3Speak and the public Hive blockchain. Anything you sign goes onto the public blockchain.</p>
+<h2>Sign out</h2><p>Ask the assistant to sign you out, or remove the connector; tokens can be revoked at any time.</p>
+<h2>Contact</h2><p>@tibfox on Hive.</p></div>`,
     ),
   );
 });

@@ -19,6 +19,8 @@ type Video = {
 };
 type ActionView = {
   id: string;
+  kind: string;
+  expires_at?: string;
   summary: string;
   details: [string, string][];
   status: string;
@@ -100,26 +102,40 @@ function render(sc: Structured | undefined) {
   reportSize();
 }
 
+const shortUrl = (u: string) => u.replace(/^https?:\/\//, "");
+const KIND_LABEL: Record<string, string> = { transfer: "transfer", vote: "upvote", comment: "comment", follow: "follow", unfollow: "unfollow" };
+
+function header(left: string, right?: string) {
+  return el("div", { class: "hdr" }, el("span", { class: "brand" }, el("img", { src: `${PUBLIC_URL}/static/3speak-logo.svg`, alt: "" }), "3SPEAK"), el("span", { class: "hdr-l" }, left), right ? el("span", { class: "hdr-r" }, right) : null);
+}
+
 function renderVideos(sc: { heading: string; videos: Video[]; single?: boolean }) {
+  root.append(header(sc.single ? "video" : `${sc.videos.length} video${sc.videos.length === 1 ? "" : "s"}`));
   const player = el("div", { class: "player hidden" });
   root.append(player);
   if (!sc.videos.length) {
-    root.append(el("p", { class: "muted" }, "No videos found."));
+    root.append(el("p", { class: "empty" }, "no videos found"));
     return;
   }
   const grid = el("div", { class: "grid" });
   for (const v of sc.videos) {
     const img = v.thumbnail ? el("img", { src: v.thumbnail, alt: "", loading: "lazy", referrerpolicy: "no-referrer" }) : null;
     img?.addEventListener("error", () => img.replaceWith(el("div", { class: "noimg" }, "▶")));
+    const stats =
+      v.votes != null
+        ? el("div", { class: "stats" }, `${v.votes} votes`, el("i", {}, "·"), `${v.comments ?? 0} comments`, v.payout_hbd != null ? el("i", {}, "·") : null, v.payout_hbd != null ? `${v.payout_hbd.toFixed(2)} HBD` : null)
+        : null;
     const card = el(
       "button",
       { class: "card", type: "button", title: v.title },
       el("div", { class: "thumb" }, img ?? el("div", { class: "noimg" }, "▶"), v.duration ? el("span", { class: "dur" }, v.duration) : null),
-      el("div", { class: "title" }, v.title),
-      el("div", { class: "meta" }, `@${v.author}` + (v.views != null ? ` · ${v.views} views` : "") + (v.date ? ` · ${v.date.slice(0, 10)}` : "")),
-      v.votes != null
-        ? el("div", { class: "meta" }, `▲ ${v.votes} · 💬 ${v.comments ?? 0}` + (v.payout_hbd != null ? ` · ${v.payout_hbd.toFixed(2)} HBD` : ""))
-        : null,
+      el(
+        "div",
+        { class: "body" },
+        el("div", { class: "title" }, v.title),
+        el("div", { class: "meta" }, `@${v.author}`, v.date ? el("i", {}, "·") : null, v.date ? v.date.slice(0, 10) : null, v.views != null ? el("i", {}, "·") : null, v.views != null ? `${v.views} views` : null),
+        stats,
+      ),
     );
     card.addEventListener("click", () => play(player, v));
     grid.append(card);
@@ -138,35 +154,59 @@ function play(player: HTMLElement, v: Video) {
     title: v.title,
     class: v.short ? "frame short" : "frame",
   });
-  const open = el("button", { type: "button", class: "link" }, "Open on 3Speak ↗");
+  const open = el("button", { type: "button", class: "link" }, "open on 3speak.tv ↗");
   open.addEventListener("click", () => openLink(v.url));
   player.append(frame, el("div", { class: "playerbar" }, el("span", { class: "ptitle" }, v.title), open));
   player.scrollIntoView({ behavior: "smooth", block: "nearest" });
 }
 
+function statusLabel(a: ActionView): [string, string] {
+  if (a.status === "done") return ["confirmed", "ok"];
+  if (a.status === "submitted") return ["submitted", "wait"];
+  if (a.status === "expired") return ["expired", "off"];
+  if (a.status === "failed") return ["failed", "off"];
+  return ["awaiting signature", "wait"];
+}
+
 function renderAction(a: ActionView) {
+  const [label, cls] = statusLabel(a);
   const box = el("div", { class: "action" });
+  box.append(header(`prepared ${KIND_LABEL[a.kind] ?? a.kind}`, ""));
+  box.querySelector(".hdr-r")?.remove();
+  box.firstElementChild!.append(el("span", { class: `pill ${cls}` }, label));
   box.append(el("div", { class: "summary" }, a.summary));
-  const dl = el("dl");
-  for (const [k, v] of a.details) dl.append(el("dt", {}, k), el("dd", {}, v));
-  box.append(dl);
+
+  const rows = el("div", { class: "kv" });
+  let text: string | null = null;
+  for (const [k, v] of a.details) {
+    if (k === "Text") {
+      text = v;
+      continue;
+    }
+    const value = k === "Link" ? shortUrl(v) : k === "Key" ? v.toLowerCase() : v;
+    rows.append(el("div", { class: "k" }, k.toLowerCase()), el("div", { class: "v" }, value));
+  }
+  box.append(rows);
+  if (text !== null) box.append(el("div", { class: "k block" }, "text"), el("pre", { class: "text" }, text));
+
   const status = el("div", { class: "status" });
   if (a.status === "done") {
-    status.textContent = `Done. Transaction ${a.trx_id?.slice(0, 12)}…`;
+    status.textContent = `tx ${a.trx_id ?? ""}`;
     status.classList.add("ok");
     box.append(status);
-  } else if (a.status === "expired") {
-    status.textContent = "Expired. Nothing was signed.";
+  } else if (a.status === "expired" || a.status === "failed") {
+    status.textContent = "nothing was signed";
     box.append(status);
   } else {
-    box.append(el("div", { class: "warn" }, "Only approve if YOU asked for this."));
-    const btn = el("button", { type: "button", class: "primary" }, "Sign in Hive Keychain");
+    box.append(el("div", { class: "warn" }, el("b", {}, "!"), " only approve if you asked for this"));
+    const btn = el("button", { type: "button", class: "primary" }, "review & sign  →");
     btn.addEventListener("click", () => openLink(a.sign_url));
-    box.append(btn, el("div", { class: "muted small" }, "Opens a secure page where you check it and approve in Keychain or HiveSigner."), status);
+    const mins = a.expires_at ? Math.max(0, Math.round((Date.parse(a.expires_at) - Date.now()) / 60000)) : null;
+    box.append(btn, el("div", { class: "foot" }, `opens a sign page · hive keychain or hivesigner${mins != null ? ` · expires in ${mins} min` : ""}`), status);
     // Experiment: if Keychain is injected into this sandboxed frame, offer direct signing.
     setTimeout(() => {
       if (!window.hive_keychain) return;
-      const direct = el("button", { type: "button" }, "Approve here with Keychain");
+      const direct = el("button", { type: "button", class: "secondary" }, "approve here with keychain");
       direct.addEventListener("click", () => signInline(a, direct, status));
       btn.after(direct);
       reportSize();

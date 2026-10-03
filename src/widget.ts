@@ -17,7 +17,11 @@ function widgetHtml(): string {
   if (html) return html;
   const js = readFileSync(join(here, "public", "widget.js"), "utf8").replace(/<\/script/gi, "<\\/script");
   const css = readFileSync(join(here, "..", "web", "widget.css"), "utf8");
-  html = `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><style>${css}</style></head><body><div id="root"></div><script>window.__MCP_PUBLIC_URL=${JSON.stringify(config.publicUrl)};</script><script>${js}</script></body></html>`;
+  // Roboto and the logo come from this server (listed in resourceDomains).
+  const fonts = [400, 500, 700]
+    .map((w) => `@font-face{font-family:Roboto;font-weight:${w};font-display:swap;src:url(${config.publicUrl}/static/fonts/roboto-${w}.woff2) format("woff2")}`)
+    .join("");
+  html = `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="color-scheme" content="dark"><style>${fonts}${css}</style></head><body><div id="root"></div><script>window.__MCP_PUBLIC_URL=${JSON.stringify(config.publicUrl)};</script><script>${js}</script></body></html>`;
   return html;
 }
 
@@ -35,7 +39,7 @@ const IMAGE_HOSTS = [
 export function registerWidget(server: McpServer) {
   const csp = {
     connectDomains: [config.publicUrl],
-    resourceDomains: IMAGE_HOSTS,
+    resourceDomains: [config.publicUrl, ...IMAGE_HOSTS],
     frameDomains: ["https://play.3speak.tv"],
   };
   server.registerResource(
@@ -52,12 +56,12 @@ export function registerWidget(server: McpServer) {
             // No ui.domain: its format is host specific (Claude wants
             // {sha256(connector url)}.claudemcpcontent.com and refuses to render
             // anything else). We do not need a stable sandbox origin.
-            ui: { prefersBorder: true, csp },
+            ui: { prefersBorder: false, csp },
             // older ChatGPT field names, kept for compatibility
             "openai/widgetDomain": config.publicUrl,
             "openai/widgetCSP": { connect_domains: csp.connectDomains, resource_domains: csp.resourceDomains, frame_domains: csp.frameDomains },
             "openai/widgetDescription": "Shows 3Speak videos as cards; clicking one plays it inline.",
-            "openai/widgetPrefersBorder": true,
+            "openai/widgetPrefersBorder": false,
           },
         },
       ],

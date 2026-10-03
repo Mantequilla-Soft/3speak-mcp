@@ -181,7 +181,7 @@ test("prepare_transfer -> sign page -> action_status", async () => {
   assert.equal(a.key_type, "Active");
   assert.equal(a.sign_url, `${BASE}/sign/${a.id}`);
   const html = await (await fetch(a.sign_url)).text();
-  assert.match(html, /Only approve if YOU asked for this/);
+  assert.match(html, /Only approve if you asked for this/);
   assert.match(html, /hivesigner\.com\/sign\/transfer\?from=threespeak&amp;to=tibfox&amp;amount=0\.001\+HIVE/);
   const data = await (await fetch(`${a.sign_url}/data`)).json();
   assert.deepEqual(data.ops, [["transfer", { from: "threespeak", to: "tibfox", amount: "0.001 HIVE", memo: "mcp test" }]]);
