@@ -1,0 +1,242 @@
+// End-to-end: OAuth (DCR + PKCE + refresh rotation + revoke), logged-in tools,
+// prepared actions and their validation, the sign page. Starts its own server
+// on a temp DB. Only the "signature verified" step is simulated (no real key);
+// the signature format itself is covered by the crypto test below.
+import { test, before, after } from "node:test";
+import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { createHash, randomBytes } from "node:crypto";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { PrivateKey, cryptoUtils, Signature } from "@hiveio/dhive";
+
+const PORT = 4199;
+const BASE = `http://localhost:${PORT}`;
+const dir = mkdtempSync(join(tmpdir(), "mcp3s-"));
+const env = { ...process.env, PORT: String(PORT), PUBLIC_URL: BASE, DB_PATH: join(dir, "t.sqlite"), TOKEN_PEPPER: "test-pepper-test-pepper-test-pepper", REFRESH_GRACE_SECONDS: "2" };
+Object.assign(process.env, env);
+let proc;
+const USER = "tibfox";
+
+before(async () => {
+  proc = spawn(process.execPath, ["dist/server.js"], { env, stdio: ["ignore", "ignore", "inherit"] });
+  for (let i = 0; i < 50; i++) {
+    try {
+      if ((await fetch(BASE + "/health")).ok) return;
+    } catch {}
+    await new Promise((r) => setTimeout(r, 100));
+  }
+  throw new Error("server did not start");
+});
+after(() => {
+  proc?.kill();
+  rmSync(dir, { recursive: true, force: true });
+});
+
+const b64url = (b) => Buffer.from(b).toString("base64url");
+const verifier = b64url(randomBytes(32));
+const challenge = b64url(createHash("sha256").update(verifier).digest());
+const REDIRECT = "http://localhost:9999/cb";
+let clientId, tokens;
+
+async function mcp(path, token, method, params) {
+  const r = await fetch(BASE + path, {
+    method: "POST",
+    headers: { "content-type": "application/json", accept: "application/json, text/event-stream", ...(token ? { authorization: `Bearer ${token}` } : {}) },
+    body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }),
+  });
+  return { status: r.status, headers: r.headers, body: r.status === 200 ? await r.json() : await r.text() };
+}
+const call = async (token, name, args = {}, path = "/mcp/login") => (await mcp(path, token, "tools/call", { name, arguments: args })).body.result;
+const text = (res) => res.content.map((c) => c.text).join("\n");
+
+async function authorize() {
+  const u = new URL(BASE + "/authorize");
+  Object.entries({ client_id: clientId, redirect_uri: REDIRECT, response_type: "code", code_challenge: challenge, code_challenge_method: "S256", state: "xyz", resource: BASE + "/mcp/login" }).forEach(([k, v]) => u.searchParams.set(k, v));
+  const r = await fetch(u, { redirect: "manual" });
+  assert.equal(r.status, 302);
+  const loc = r.headers.get("location");
+  assert.match(loc, /^\/oauth\/login\?req=/);
+  return new URL(BASE + loc).searchParams.get("req");
+}
+
+async function loginAs(user) {
+  const req = await authorize();
+  const { completeAuthRequest } = await import("../dist/auth/provider.js");
+  const code = new URL(completeAuthRequest(req, user)).searchParams.get("code");
+  const r = await fetch(BASE + "/token", { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded" }, body: new URLSearchParams({ grant_type: "authorization_code", code, code_verifier: verifier, client_id: clientId, redirect_uri: REDIRECT }) });
+  assert.equal(r.status, 200);
+  return r.json();
+}
+
+test("keychain-style signature recovers to the signing posting key", () => {
+  const key = PrivateKey.fromSeed("not-a-real-account-seed");
+  const msg = "Sign in to mcp.3speak.tv\nAccount: @x\nNonce: abc";
+  const hex = key.sign(cryptoUtils.sha256(msg)).toString();
+  assert.match(hex, /^[0-9a-f]{130}$/);
+  assert.equal(Signature.fromString(hex).recover(cryptoUtils.sha256(msg)).toString(), key.createPublic().toString());
+  assert.notEqual(Signature.fromString(hex).recover(cryptoUtils.sha256(msg + "x")).toString(), key.createPublic().toString());
+});
+
+test("discovery documents", async () => {
+  const prm = await (await fetch(BASE + "/.well-known/oauth-protected-resource/mcp/login")).json();
+  assert.equal(prm.resource, BASE + "/mcp/login");
+  const as = await (await fetch(BASE + "/.well-known/oauth-authorization-server")).json();
+  assert.equal(as.issuer, BASE + "/");
+  assert.ok(as.code_challenge_methods_supported.includes("S256"));
+  assert.equal(as.client_id_metadata_document_supported, true);
+  assert.ok(as.registration_endpoint);
+});
+
+test("/mcp/login demands a token, /mcp does not", async () => {
+  const r = await mcp("/mcp/login", null, "tools/list", {});
+  assert.equal(r.status, 401);
+  assert.match(r.headers.get("www-authenticate"), /resource_metadata=".*\/mcp\/login"/);
+  const open = await mcp("/mcp", null, "tools/list", {});
+  assert.equal(open.status, 200);
+  const who = await call(null, "whoami", {}, "/mcp");
+  assert.equal(who.isError, true);
+  assert.ok(who._meta["mcp/www_authenticate"]);
+});
+
+test("register + authorize + login page + bad signature rejected", async () => {
+  const reg = await fetch(BASE + "/register", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ client_name: "Test Client", redirect_uris: [REDIRECT], token_endpoint_auth_method: "none" }) });
+  assert.equal(reg.status, 201);
+  clientId = (await reg.json()).client_id;
+  const req = await authorize();
+  const page = await (await fetch(`${BASE}/oauth/login?req=${req}`)).text();
+  assert.match(page, /Test Client/);
+  const ch = await (await fetch(BASE + "/oauth/challenge", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ req, username: "@TibFox" }) })).json();
+  assert.equal(ch.username, USER);
+  assert.match(ch.challenge, /Account: @tibfox/);
+  const bogus = PrivateKey.fromSeed("attacker").sign(cryptoUtils.sha256(ch.challenge)).toString();
+  const v = await fetch(BASE + "/oauth/verify", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ id: ch.id, signature: bogus }) });
+  assert.equal(v.status, 401);
+  const again = await fetch(BASE + "/oauth/verify", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ id: ch.id, signature: bogus }) });
+  assert.equal(again.status, 400, "challenge is single use");
+  const nobody = await fetch(BASE + "/oauth/challenge", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ req, username: "zzqq-nosuchacct" }) });
+  assert.equal(nobody.status, 404);
+});
+
+test("code exchange (signature step simulated) and logged-in tools", async () => {
+  const req = await authorize();
+  const { completeAuthRequest } = await import("../dist/auth/provider.js");
+  const redirect = new URL(completeAuthRequest(req, USER));
+  assert.equal(redirect.searchParams.get("state"), "xyz");
+  assert.equal(redirect.searchParams.get("iss"), BASE + "/");
+  const code = redirect.searchParams.get("code");
+  const tok = async (body) => fetch(BASE + "/token", { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded" }, body: new URLSearchParams(body) });
+  const bad = await tok({ grant_type: "authorization_code", code, code_verifier: "wrong" + verifier, client_id: clientId, redirect_uri: REDIRECT });
+  assert.equal(bad.status, 400, "PKCE enforced");
+  const r = await tok({ grant_type: "authorization_code", code, code_verifier: verifier, client_id: clientId, redirect_uri: REDIRECT });
+  assert.equal(r.status, 200);
+  tokens = await r.json();
+  assert.ok(tokens.access_token && tokens.refresh_token);
+  const reuse = await tok({ grant_type: "authorization_code", code, code_verifier: verifier, client_id: clientId, redirect_uri: REDIRECT });
+  assert.equal(reuse.status, 400, "code single use");
+
+  const who = await call(tokens.access_token, "whoami");
+  assert.match(text(who), /Signed in as @tibfox/);
+  assert.match(text(who), /HIVE/);
+  const mine = await call(tokens.access_token, "my_videos", { limit: 2 });
+  assert.ok(!mine.isError, text(mine));
+  const feed = await call(tokens.access_token, "my_feed", { limit: 2 });
+  assert.ok(!feed.isError, text(feed));
+});
+
+test("prepare_* validation", async () => {
+  const t = tokens.access_token;
+  const key = "5" + "K" + "1".repeat(49);
+  const memoKey = await call(t, "prepare_transfer", { to: "threespeak", amount: "0.001", asset: "HIVE", memo: `here ${key}` });
+  assert.equal(memoKey.isError, true);
+  assert.match(text(memoKey), /private key/);
+  const cap = await call(t, "prepare_transfer", { to: "threespeak", amount: "5000", asset: "HIVE" });
+  assert.match(text(cap), /capped/);
+  const decimals = await call(t, "prepare_transfer", { to: "threespeak", amount: "1.0001", asset: "HIVE" });
+  assert.match(text(decimals), /3 decimals/);
+  const nobody = await call(t, "prepare_transfer", { to: "zzqq-nosuchacct", amount: "0.001", asset: "HIVE" });
+  assert.match(text(nobody), /does not exist/);
+  const notVideo = await call(t, "prepare_vote", { author: "tibfox", permlink: "scary-times-turns-out-hope-wasnt-enough", weight_percent: 10 });
+  assert.match(text(notVideo), /not a 3Speak video/);
+  const broke = await call(t, "prepare_transfer", { to: "threespeak", amount: "0.001", asset: "HIVE" });
+  assert.match(text(broke), /has only 0\.000 HIVE/);
+  const self = await call(t, "prepare_follow", { username: "tibfox" });
+  assert.match(text(self), /yourself/);
+});
+
+let actionId;
+test("prepare_transfer -> sign page -> action_status", async () => {
+  // simulated login as an account that has a little liquid HIVE
+  const t = (await loginAs("threespeak")).access_token;
+  const r = await call(t, "prepare_transfer", { to: "@TibFox", amount: "0.001", asset: "HIVE", memo: "mcp test" });
+  assert.ok(!r.isError, text(r));
+  const a = r.structuredContent.action;
+  actionId = a.id;
+  assert.equal(a.summary, "Transfer 0.001 HIVE from @threespeak to @tibfox");
+  assert.equal(a.key_type, "Active");
+  assert.equal(a.sign_url, `${BASE}/sign/${a.id}`);
+  const html = await (await fetch(a.sign_url)).text();
+  assert.match(html, /Only approve if YOU asked for this/);
+  assert.match(html, /hivesigner\.com\/sign\/transfer\?from=threespeak&amp;to=tibfox&amp;amount=0\.001\+HIVE/);
+  const data = await (await fetch(`${a.sign_url}/data`)).json();
+  assert.deepEqual(data.ops, [["transfer", { from: "threespeak", to: "tibfox", amount: "0.001 HIVE", memo: "mcp test" }]]);
+  const st = await call(t, "action_status", { id: a.id });
+  assert.match(text(st), /Status: pending/);
+
+  const f = await call(t, "prepare_follow", { username: "tibfox" });
+  assert.equal(f.structuredContent.action.key_type, "Posting");
+  const fd = await (await fetch(`${f.structuredContent.action.sign_url}/data`)).json();
+  assert.equal(fd.ops[0][1].id, "follow");
+});
+
+test("another user's token cannot read the action", async () => {
+  const st = await call(tokens.access_token, "action_status", { id: actionId });
+  assert.equal(st.isError, true);
+});
+
+test("refresh rotation: race allowed in grace window, reuse later revokes family", async () => {
+  const refresh = (rt) => fetch(BASE + "/token", { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded" }, body: new URLSearchParams({ grant_type: "refresh_token", refresh_token: rt, client_id: clientId }) });
+  const [a, b] = await Promise.all([refresh(tokens.refresh_token), refresh(tokens.refresh_token)]);
+  assert.equal(a.status, 200);
+  assert.equal(b.status, 200, "concurrent refresh in grace window");
+  const fresh = await a.json();
+  await b.json();
+  await new Promise((r) => setTimeout(r, 3100));
+  const late = await refresh(tokens.refresh_token);
+  assert.equal(late.status, 400, "reuse after grace");
+  const who = await mcp("/mcp/login", fresh.access_token, "tools/list", {});
+  assert.equal(who.status, 401, "family revoked after reuse");
+});
+
+test("logout revokes", async () => {
+  const t = await loginAs(USER);
+  const out = await call(t.access_token, "logout");
+  assert.match(text(out), /Signed out/);
+  assert.equal((await mcp("/mcp/login", t.access_token, "tools/list", {})).status, 401);
+});
+
+test("confirmOnChain matches a real op from account history", async () => {
+  const { getRecentOps } = await import("../dist/hive.js");
+  const { db } = await import("../dist/db.js");
+  const { confirmOnChain, getAction } = await import("../dist/actions.js");
+  let acct, entry;
+  for (const name of ["threespeak", "spk.beneficiary", "threespeakfund", "tibfox"]) {
+    const ops = await getRecentOps(name, 100);
+    entry = ops.reverse().find((e) => (e.op[0] === "vote" && e.op[1].voter === name) || (e.op[0] === "transfer" && e.op[1].from === name) || (e.op[0] === "custom_json" && e.op[1].required_posting_auths?.includes(name)));
+    if (entry) { acct = name; break; }
+  }
+  assert.ok(entry, "found a recent signed op to match");
+  const created = Math.floor(Date.parse(entry.timestamp + "Z") / 1000) - 5;
+  const id = "T".repeat(20);
+  db.prepare(`INSERT INTO actions (id, account, client_id, kind, summary, details, ops, key_type, created_at, expires_at, status) VALUES (?, ?, 'c', 'vote', 's', '[]', ?, 'Posting', ?, ?, 'submitted')`)
+    .run(id, acct, JSON.stringify([entry.op]), created, created + 600);
+  const done = await confirmOnChain(getAction(id));
+  assert.equal(done.status, "done");
+  assert.equal(done.trx_id, entry.trx_id);
+  // an op from before the action was created must not count
+  const id2 = "U".repeat(20);
+  db.prepare(`INSERT INTO actions (id, account, client_id, kind, summary, details, ops, key_type, created_at, expires_at, status) VALUES (?, ?, 'c', 'vote', 's', '[]', ?, 'Posting', ?, ?, 'submitted')`)
+    .run(id2, acct, JSON.stringify([entry.op]), created + 3600, created + 4200);
+  assert.equal((await confirmOnChain(getAction(id2))).status, "submitted");
+});

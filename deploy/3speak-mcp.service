@@ -1,0 +1,30 @@
+[Unit]
+Description=3Speak MCP server (mcp.3speak.tv)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=mcp
+Group=mcp
+WorkingDirectory=/srv/3speak-mcp
+EnvironmentFile=/srv/3speak-mcp/.env
+Environment=NODE_ENV=production
+ExecStart=/opt/node22/bin/node dist/server.js
+Restart=always
+RestartSec=3
+MemoryMax=512M
+
+# hardening: the service only needs its own data dir
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/srv/3speak-mcp/data
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+LockPersonality=true
+
+[Install]
+WantedBy=multi-user.target

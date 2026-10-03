@@ -1,0 +1,66 @@
+import { readFileSync } from "node:fs";
+
+// All runtime settings come from the environment (.env via systemd EnvironmentFile).
+// Secrets (TOKEN_PEPPER) are generated on the box and never logged.
+
+function num(name: string, def: number): number {
+  const v = process.env[name];
+  if (v === undefined || v === "") return def;
+  const n = Number(v);
+  if (!Number.isFinite(n)) throw new Error(`${name} must be a number`);
+  return n;
+}
+
+function list(name: string, def: string[]): string[] {
+  const v = process.env[name];
+  if (!v) return def;
+  return v.split(",").map((s) => s.trim()).filter(Boolean);
+}
+
+const pkg = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")) as { version: string };
+
+const publicUrl = (process.env.PUBLIC_URL || "http://localhost:4100").replace(/\/+$/, "");
+
+export const config = {
+  version: pkg.version,
+  port: num("PORT", 4100),
+  host: process.env.HOST || "127.0.0.1",
+  publicUrl,
+  dbPath: process.env.DB_PATH || "./data/mcp.sqlite",
+  // HMAC key for hashing tokens at rest. Required in production.
+  tokenPepper: process.env.TOKEN_PEPPER || "",
+  checkerUrl: (process.env.CHECKER_URL || "https://checker.3speak.tv").replace(/\/+$/, ""),
+  hiveNodes: list("HIVE_NODES", [
+    "https://api.hive.blog",
+    "https://api.deathwing.me",
+    "https://api.openhive.network",
+  ]),
+  // HiveSigner OAuth login needs a registered app account. Empty = button hidden.
+  hivesignerApp: process.env.HIVESIGNER_APP || "",
+  hiveAuthServer: process.env.HIVEAUTH_SERVER || "wss://hive-auth.arcange.eu",
+
+  accessTokenTtl: num("ACCESS_TOKEN_TTL", 3600),
+  refreshTokenTtl: num("REFRESH_TOKEN_TTL", 30 * 24 * 3600),
+  // How long a rotated-out refresh token still works (concurrent refresh race).
+  refreshGraceSeconds: num("REFRESH_GRACE_SECONDS", 60),
+  challengeTtl: 300,
+  authRequestTtl: 900,
+
+  actionTtl: 600,
+  actionsPerHour: num("ACTIONS_PER_HOUR", 10),
+  // Per-transfer caps. ASK the owner before raising.
+  transferCapHive: num("TRANSFER_CAP_HIVE", 1000),
+  transferCapHbd: num("TRANSFER_CAP_HBD", 1000),
+
+  httpTimeoutMs: 8000,
+  cacheTtlMs: num("CACHE_TTL_MS", 60_000),
+};
+
+export const isProd = process.env.NODE_ENV === "production";
+
+if (isProd && config.tokenPepper.length < 32) {
+  throw new Error("TOKEN_PEPPER must be set (32+ chars) in production");
+}
+
+export const MCP_PATH = "/mcp";
+export const MCP_LOGIN_PATH = "/mcp/login";

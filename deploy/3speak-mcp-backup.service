@@ -1,0 +1,14 @@
+[Unit]
+Description=Back up the 3Speak MCP SQLite database
+
+[Service]
+Type=oneshot
+User=mcp
+Group=mcp
+WorkingDirectory=/srv/3speak-mcp
+Environment=DB_PATH=/srv/3speak-mcp/data/mcp.sqlite
+ExecStart=/opt/node22/bin/node scripts/backup.mjs
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/srv/3speak-mcp/data
