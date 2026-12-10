@@ -43,7 +43,7 @@ the owner (@tibfox) whenever this file says "ASK".
 |---|---|---|
 | Search | `GET /search?q=<text>&limit=&page=&sort=relevance\|date&tag=&type=` | returns `results[]` with `owner, permlink, title, created_at, duration, tags, images.thumbnail, images.poster, views` |
 | Search autocomplete | `GET /search/suggest?q=` | |
-| Trending | `GET /feeds/trending?limit=&page=` | returns `videos[]` |
+| Trending | `GET /feeds/trendingSorted?limit=&page=` | returns `videos[]` (the ranked feed 3speak.tv shows; plain `/feeds/trending` only has legacy videos and is empty) |
 | New | `GET /feeds/new?limit=&page=` | |
 | Related | `GET /feeds/related/:author/:permlink` | |
 | Video details | `GET /videodetails/:author/:permlink` and `GET /api/video/:owner/:permlink` | |
@@ -160,7 +160,7 @@ Endpoints:
 | Tool | Input | Backed by |
 |---|---|---|
 | `search_videos` | `query`, `sort?`, `tag?`, `limit?` (max 20) | `/search` |
-| `trending_videos` | `limit?` | `/feeds/trending` |
+| `trending_videos` | `limit?` | `/feeds/trendingSorted` |
 | `new_videos` | `limit?` | `/feeds/new` |
 | `get_video` | `author`, `permlink` (also accept a full 3speak URL and parse it) | `/videodetails` |
 | `related_videos` | `author`, `permlink` | `/feeds/related` |

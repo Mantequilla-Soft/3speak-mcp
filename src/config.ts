@@ -66,3 +66,5 @@ if (isProd && config.tokenPepper.length < 32) {
 
 export const MCP_PATH = "/mcp";
 export const MCP_LOGIN_PATH = "/mcp/login";
+// For app directories: no prepare_transfer, sign-in asked only by signed-in tools (401).
+export const MCP_DIRECTORY_PATH = "/mcp/directory";

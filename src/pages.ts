@@ -24,6 +24,8 @@ a:hover{text-decoration-color:var(--red-hi)}
 h1{font-size:20px;font-weight:700;margin:0 0 10px;line-height:1.3}
 h2{font-size:14px;font-weight:700;margin:18px 0 4px}
 p{margin:8px 0}
+ul{margin:8px 0;padding-left:20px}li{margin:4px 0}
+code{font:400 13px var(--mono);word-break:break-all}
 b,strong{font-weight:400;color:var(--fg)}
 .muted{color:var(--muted);font-size:13px}
 label{display:block;font:400 11px var(--mono);letter-spacing:.06em;text-transform:uppercase;color:var(--muted);margin:18px 0 6px}
@@ -48,16 +50,17 @@ footer{margin-top:26px;font-size:12.5px;color:var(--muted);text-align:center;lin
 footer a{color:var(--fg2)}
 `;
 
-export function page(title: string, body: string, script?: string): string {
+/** index: let search engines index the page (only the public docs). */
+export function page(title: string, body: string, script?: string, index = false): string {
   return `<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<meta name="referrer" content="no-referrer"><meta name="robots" content="noindex"><meta name="color-scheme" content="dark">
+<meta name="referrer" content="no-referrer">${index ? "" : '<meta name="robots" content="noindex">'}<meta name="color-scheme" content="dark">
 <link rel="icon" href="/static/3speak-logo.svg" type="image/svg+xml">
 <title>${esc(title)}</title><style>${CSS}</style></head>
 <body><main>
 <a class="logo" href="https://3speak.tv" target="_blank" rel="noopener" aria-label="3speak.tv"><img src="/static/3speak-logo.svg" alt="3Speak"></a>
 ${body}
-<footer>powered by the <a href="https://3speak.tv" target="_blank" rel="noopener">3speak.tv</a> team<br><a href="/privacy">privacy</a></footer>
+<footer>powered by the <a href="https://3speak.tv" target="_blank" rel="noopener">3speak.tv</a> team<br><a href="/docs">docs</a> · <a href="/privacy">privacy</a></footer>
 </main>${script ? `<script src="/static/${script}" defer></script>` : ""}</body></html>`;
 }
 
