@@ -115,7 +115,7 @@ function revokeFamily(familyId: string) {
   db.prepare("UPDATE tokens SET revoked_at = ? WHERE family_id = ? AND revoked_at IS NULL").run(now(), familyId);
 }
 
-const OUR_RESOURCES = () => new Set([config.publicUrl, config.publicUrl + "/", config.publicUrl + "/mcp", config.publicUrl + "/mcp/login"]);
+const OUR_RESOURCES = () => new Set([config.publicUrl, config.publicUrl + "/", config.publicUrl + "/mcp", config.publicUrl + "/mcp/login", config.publicUrl + "/mcp/directory"]);
 
 function checkResource(resource?: URL): string | null {
   if (!resource) return null;

@@ -13,6 +13,9 @@ The server never holds a Hive key and never signs or broadcasts anything.
 |---|---|
 | `https://mcp.3speak.tv/mcp` | ChatGPT. Works without login; signed-in tools trigger the OAuth login (`mcp/www_authenticate`). Also Claude, browse-only. |
 | `https://mcp.3speak.tv/mcp/login` | Claude with Hive sign-in. Same tools, but answers 401 without a token so the client logs in on connect. |
+| `https://mcp.3speak.tv/mcp/directory` | App directories (Claude, ChatGPT). No `prepare_transfer`: both directories refuse connectors that move money or crypto, even as a prepared sign link. Works without login; a signed-in tool (`SIGNED_IN_TOOLS` in `src/tools.ts`) called without a token gets a 401 before the MCP SDK runs, which is what makes Claude show its sign-in prompt and retry ("lazy authentication"). |
+
+Public docs for users and directory reviewers: `https://mcp.3speak.tv/docs` (indexable; the other pages are `noindex`).
 
 ## Tools
 

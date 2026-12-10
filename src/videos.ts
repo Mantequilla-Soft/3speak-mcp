@@ -136,8 +136,12 @@ export async function searchVideos(o: { query: string; sort?: "relevance" | "dat
   return { total: Number(r.total) || 0, videos: compact((r.results || []).filter((x: any) => x.type !== "user").map(toVideo)) };
 }
 
+// Trending = the ranked feed 3speak.tv shows (/feeds/trendingSorted). The checker's
+// plain /feeds/trending only reads legacy videos flagged `trending` and is empty now.
+const FEED_PATH = { trending: "/feeds/trendingSorted", new: "/feeds/new" } as const;
+
 export async function feed(kind: "trending" | "new", limit?: number, page = 1) {
-  const r = await checker(`/feeds/${kind}?limit=${clampLimit(limit)}&page=${page}`);
+  const r = await checker(`${FEED_PATH[kind]}?limit=${clampLimit(limit)}&page=${page}`);
   return compact((r.videos || []).map(toVideo));
 }
 

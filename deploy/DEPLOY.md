@@ -59,4 +59,5 @@ Pending actions are in SQLite, so restarts do not drop them.
 
 - MCP Inspector: `npx @modelcontextprotocol/inspector`, Streamable HTTP, `https://mcp.3speak.tv/mcp`
 - Claude: Settings > Connectors > Add custom connector, `https://mcp.3speak.tv/mcp/login`
+- Claude, directory version (no transfers, sign-in only when a tool needs it): same, with `https://mcp.3speak.tv/mcp/directory`
 - ChatGPT: Settings > Apps > Developer mode, create app with `https://mcp.3speak.tv/mcp`, OAuth

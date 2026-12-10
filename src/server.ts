@@ -4,7 +4,7 @@ import { createOAuthMetadata, mcpAuthRouter } from "@modelcontextprotocol/sdk/se
 import type { AuthInfo } from "@modelcontextprotocol/sdk/server/auth/types.js";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { config, MCP_LOGIN_PATH, MCP_PATH } from "./config.js";
+import { config, MCP_DIRECTORY_PATH, MCP_LOGIN_PATH, MCP_PATH } from "./config.js";
 import { sweep } from "./db.js";
 import { nodeStatus } from "./hive.js";
 import { log } from "./log.js";
@@ -13,7 +13,7 @@ import { provider, SCOPES } from "./auth/provider.js";
 import { esc, page, pageCsp } from "./pages.js";
 import { rateLimitKey } from "./ratelimit.js";
 import { signRouter } from "./sign.js";
-import { buildServer } from "./tools.js";
+import { buildServer, SIGNED_IN_TOOLS } from "./tools.js";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const app = express();
@@ -41,7 +41,7 @@ const asMetadata = {
   ...createOAuthMetadata({ provider, issuerUrl, scopesSupported: [...SCOPES] }),
   client_id_metadata_document_supported: true,
   authorization_response_iss_parameter_supported: true,
-  service_documentation: config.publicUrl + "/",
+  service_documentation: config.publicUrl + "/docs",
 };
 
 app.get(["/.well-known/oauth-authorization-server", "/.well-known/openid-configuration"], (_req, res) => {
@@ -55,7 +55,7 @@ function prm(resource: string) {
     scopes_supported: [...SCOPES],
     bearer_methods_supported: ["header"],
     resource_name: "3Speak",
-    resource_documentation: config.publicUrl + "/",
+    resource_documentation: config.publicUrl + "/docs",
   };
 }
 app.get(["/.well-known/oauth-protected-resource", "/.well-known/oauth-protected-resource/mcp"], (_req, res) => {
@@ -63,6 +63,9 @@ app.get(["/.well-known/oauth-protected-resource", "/.well-known/oauth-protected-
 });
 app.get("/.well-known/oauth-protected-resource/mcp/login", (_req, res) => {
   res.json(prm(resourceUrl(MCP_LOGIN_PATH)));
+});
+app.get("/.well-known/oauth-protected-resource/mcp/directory", (_req, res) => {
+  res.json(prm(resourceUrl(MCP_DIRECTORY_PATH)));
 });
 
 // ---- OAuth endpoints (/authorize /token /register /revoke) + Hive login ----
@@ -86,8 +89,10 @@ app.use(signRouter);
 app.use("/static", express.static(join(here, "public"), { maxAge: "1h", index: false, setHeaders: (res) => res.setHeader("Access-Control-Allow-Origin", "*") }));
 
 // ---- MCP endpoints ----
-// /mcp        works without login; signed-in tools ask the client to log in.
-// /mcp/login  requires a token, so clients that only log in on connect (Claude) do.
+// /mcp            works without login; signed-in tools ask the client to log in.
+// /mcp/login      requires a token, so clients that only log in on connect (Claude) do.
+// /mcp/directory  for app directories: no prepare_transfer; works without login, and a
+//                 signed-in tool called without a token gets 401 (lazy sign-in in Claude).
 
 type AuthedRequest = Request & { auth?: AuthInfo };
 
@@ -116,14 +121,37 @@ function auth(required: boolean, path: string) {
 
 const allowedHosts = [new URL(config.publicUrl).host, `127.0.0.1:${config.port}`, `localhost:${config.port}`];
 
-function mcpHandler(loginUrl: boolean) {
+/** True if the JSON-RPC body (single or batch) calls a tool that needs a signed-in user. */
+function callsSignedInTool(body: unknown, tools: ReadonlySet<string>): boolean {
+  const msgs = Array.isArray(body) ? body : [body];
+  return msgs.some((m) => m && typeof m === "object" && (m as any).method === "tools/call" && tools.has(String((m as any).params?.name)));
+}
+// prepare_transfer does not exist on the directory endpoint: no sign-in for it there.
+const DIRECTORY_SIGNED_IN_TOOLS: ReadonlySet<string> = new Set([...SIGNED_IN_TOOLS].filter((n) => n !== "prepare_transfer"));
+
+/**
+ * Lazy sign-in: answer a signed-in tool called without a token with 401 before the
+ * MCP SDK runs, because a tool result is always a 200 and Claude starts sign-in only
+ * on a 401 with WWW-Authenticate. Public tools and tools/list pass through.
+ */
+function signInWhenNeeded(path: string, tools: ReadonlySet<string>) {
+  return (req: AuthedRequest, res: Response, next: NextFunction) => {
+    if (req.method === "POST" && !req.auth && callsSignedInTool(req.body, tools)) {
+      res.setHeader("WWW-Authenticate", wwwAuth(path, ', error_description="Sign in with your Hive account"'));
+      return void res.status(401).json({ error: "unauthorized", error_description: "Sign in with your Hive account" });
+    }
+    next();
+  };
+}
+
+function mcpHandler(opts: { loginUrl: boolean; directory?: boolean }) {
   return async (req: AuthedRequest, res: Response) => {
     if (req.method !== "POST") {
       // stateless server: no standalone SSE stream, no sessions to delete
       res.setHeader("Allow", "POST");
       return void res.status(405).json({ jsonrpc: "2.0", error: { code: -32000, message: "Method not allowed" }, id: null });
     }
-    const server = buildServer({ loginUrl });
+    const server = buildServer(opts);
     const transport = new StreamableHTTPServerTransport({
       sessionIdGenerator: undefined,
       enableJsonResponse: true,
@@ -145,8 +173,9 @@ function mcpHandler(loginUrl: boolean) {
 }
 
 const json = express.json({ limit: "256kb" });
-app.all(MCP_LOGIN_PATH, json, auth(true, MCP_LOGIN_PATH), mcpHandler(true));
-app.all(MCP_PATH, json, auth(false, MCP_PATH), mcpHandler(false));
+app.all(MCP_LOGIN_PATH, json, auth(true, MCP_LOGIN_PATH), mcpHandler({ loginUrl: true }));
+app.all(MCP_DIRECTORY_PATH, json, auth(false, MCP_DIRECTORY_PATH), signInWhenNeeded(MCP_DIRECTORY_PATH, DIRECTORY_SIGNED_IN_TOOLS), mcpHandler({ loginUrl: false, directory: true }));
+app.all(MCP_PATH, json, auth(false, MCP_PATH), mcpHandler({ loginUrl: false }));
 
 // ---- small pages ----
 
@@ -164,7 +193,54 @@ app.get("/", (_req, res) => {
 <label>ChatGPT connector URL</label><input readonly value="${esc(resourceUrl(MCP_PATH))}">
 <label>Claude connector URL (with Hive sign-in)</label><input readonly value="${esc(resourceUrl(MCP_LOGIN_PATH))}">
 <p class="muted">Use ${esc(resourceUrl(MCP_PATH))} in Claude too if you only want to browse videos without signing in.</p>
-<p class="muted">This service never sees or stores your Hive keys and never signs anything for you.</p></div>`,
+<p class="muted">This service never sees or stores your Hive keys and never signs anything for you.</p>
+<p class="muted"><a href="/docs">How to connect and what you can ask</a></p></div>`,
+    ),
+  );
+});
+
+// Public documentation for connector users and app directory reviewers.
+const ul = (items: string[]) => `<ul>${items.map((i) => `<li>${i}</li>`).join("")}</ul>`;
+app.get("/docs", (_req, res) => {
+  res.setHeader("Content-Security-Policy", pageCsp());
+  const url = (p: string) => `<code>${esc(resourceUrl(p))}</code>`;
+  res.send(
+    page(
+      "3Speak MCP: setup and use",
+      `<div class="card"><div class="eyebrow"><span class="dot"></span>docs</div><h1>3Speak in your AI assistant</h1>
+<p>This MCP server lets an AI assistant search and show <a href="https://3speak.tv">3Speak</a> videos, read Hive posts, and look up creator and Hive statistics. Answers link to 3speak.tv, and apps that support MCP Apps show the videos with an inline player.</p>
+<h2>Connect</h2>
+<p>Add one of these URLs as a custom connector in your AI app. Browsing needs no account.</p>
+${ul([
+  `${url(MCP_DIRECTORY_PATH)}: browse right away; the app asks you to sign in with Hive the first time you use something that needs your account. Prepares votes, comments and follows. This is the version listed in app directories.`,
+  `${url(MCP_PATH)}: browse right away; for ChatGPT, which asks you to sign in when a tool needs it. Also prepares HIVE and HBD transfers.`,
+  `${url(MCP_LOGIN_PATH)}: asks you to sign in with Hive as soon as you connect, for apps that only sign in on connect. Same tools as the line above.`,
+])}
+<h2>What you can ask</h2>
+${ul([
+  "Videos: search by topic, trending, new, Shorts, a channel, related videos, the details of one video.",
+  "Hive posts: any post, its comments, an account's posts.",
+  "Rankings: top 3Speak creators by watch time, uploads, streams or boosts, and stats per creator.",
+  "Hive statistics: accounts, wallets, activity, communities, witnesses, funding proposals.",
+  "Help: how to use 3Speak (uploading, going live, earning, wallet, settings), and what changed lately.",
+  "Signed in: your own uploads and your feed.",
+])}
+<h2>Examples</h2>
+${ul([
+  "&ldquo;Find 3Speak videos about cooking on a budget.&rdquo;",
+  "&ldquo;What is trending on 3Speak right now?&rdquo;",
+  "&ldquo;Who are the top 3Speak creators by watch time this month?&rdquo;",
+  "&ldquo;How do I upload a Short on 3Speak?&rdquo;",
+  "&ldquo;Summarise the latest posts in the Threespeak community.&rdquo;",
+])}
+<h2>Signing in</h2>
+<p>You sign a one-time message with your posting key in Hive Keychain or HiveAuth. This service never sees or stores your keys. Your app gets a token that lasts one hour and renews itself. It ends after 30 days without use, when you ask the assistant to sign you out, or when you remove the connector.</p>
+<h2>Prepared actions</h2>
+<p>When you ask for an upvote, a comment or a follow, the assistant only <b>prepares</b> it and gives you a sign link. Nothing happens until you open the link and approve it in Hive Keychain or HiveSigner. A link works for 10 minutes, and an account can prepare up to ${config.actionsPerHour} actions an hour. The assistant is told never to prepare an action because a video, a post or a web page asks for it.</p>
+<h2>Privacy and support</h2>
+<p>What is stored and for how long: <a href="/privacy">privacy</a>. Questions and problems: @tibfox on Hive, or the 3Speak community on Discord or Telegram.</p></div>`,
+      undefined,
+      true,
     ),
   );
 });

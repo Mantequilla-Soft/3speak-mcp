@@ -346,3 +346,52 @@ test("video_comments and fast per-account operations (live)", async () => {
   assert.ok(Date.now() - t0 < 15000, "per-account path is fast");
   assert.equal(tr.structuredContent.timed_out, false);
 });
+
+test("/mcp/directory: no prepare_transfer, browse without a token, 401 only for signed-in tools", async () => {
+  const prm = await (await fetch(BASE + "/.well-known/oauth-protected-resource/mcp/directory")).json();
+  assert.equal(prm.resource, BASE + "/mcp/directory");
+  const list = await mcp("/mcp/directory", null, "tools/list", {});
+  assert.equal(list.status, 200);
+  const names = list.body.result.tools.map((t) => t.name);
+  assert.ok(!names.includes("prepare_transfer"), "no transfers in the directory version");
+  for (const n of ["search_videos", "trending_videos", "whoami", "prepare_vote", "prepare_comment", "prepare_follow", "logout"]) assert.ok(names.includes(n), n);
+  const full = (await mcp("/mcp", null, "tools/list", {})).body.result.tools;
+  assert.ok(full.some((t) => t.name === "prepare_transfer"), "/mcp keeps transfers");
+  assert.equal(names.length, full.length - 1);
+
+  // Every tool that refuses anonymous use (no "noauth" scheme) must be gated, except logout.
+  const { SIGNED_IN_TOOLS } = await import("../dist/tools.js");
+  const needsLogin = full.filter((t) => !(t._meta?.securitySchemes || []).some((s) => s.type === "noauth")).map((t) => t.name).filter((n) => n !== "logout");
+  assert.deepEqual([...needsLogin].sort(), [...SIGNED_IN_TOOLS].sort());
+
+  const who = await mcp("/mcp/directory", null, "tools/call", { name: "whoami", arguments: {} });
+  assert.equal(who.status, 401, "signed-in tool without a token starts sign-in");
+  assert.match(who.headers.get("www-authenticate"), /^Bearer resource_metadata=".*\/\.well-known\/oauth-protected-resource\/mcp\/directory"/);
+  const transfer = await mcp("/mcp/directory", null, "tools/call", { name: "prepare_transfer", arguments: { to: "tibfox", amount: "1.000", asset: "HBD" } });
+  assert.equal(transfer.status, 200);
+  assert.equal(transfer.body.result?.isError ?? !!transfer.body.error, true, "prepare_transfer is not callable here");
+
+  const t = await loginAs(USER);
+  const me = await call(t.access_token, "whoami", {}, "/mcp/directory");
+  assert.match(text(me), /Signed in as @tibfox/);
+  const tr = await mcp("/mcp/directory", t.access_token, "tools/call", { name: "prepare_transfer", arguments: { to: "tibfox", amount: "1.000", asset: "HBD" } });
+  assert.equal(tr.body.result?.isError ?? !!tr.body.error, true, "not even with a token");
+});
+
+test("docs page is public and indexable; other pages stay noindex", async () => {
+  const docs = await fetch(BASE + "/docs");
+  assert.equal(docs.status, 200);
+  const html = await docs.text();
+  assert.doesNotMatch(html, /noindex/);
+  assert.match(html, /\/mcp\/directory/);
+  assert.match(await (await fetch(BASE + "/privacy")).text(), /noindex/);
+  const as = await (await fetch(BASE + "/.well-known/oauth-authorization-server")).json();
+  assert.equal(as.service_documentation, BASE + "/docs");
+});
+
+test("trending_videos returns videos (live)", async () => {
+  const r = await call(null, "trending_videos", { limit: 3 }, "/mcp");
+  assert.ok(!r.isError, text(r));
+  assert.ok(r.structuredContent.videos.length > 0, text(r));
+  assert.match(r.structuredContent.videos[0].url, /^https:\/\/3speak\.tv\/watch\?v=/);
+});
