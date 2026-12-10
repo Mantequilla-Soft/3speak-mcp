@@ -70,10 +70,14 @@ install -m 644 "$SRC/deploy/3speak-mcp-backup.service" /etc/systemd/system/3spea
 install -m 644 "$SRC/deploy/3speak-mcp-backup.timer" /etc/systemd/system/3speak-mcp-backup.timer
 install -m 644 "$SRC/deploy/3speak-mcp-health.service" /etc/systemd/system/3speak-mcp-health.service
 install -m 644 "$SRC/deploy/3speak-mcp-health.timer" /etc/systemd/system/3speak-mcp-health.timer
+install -m 644 "$SRC/deploy/3speak-mcp-knowledge.service" /etc/systemd/system/3speak-mcp-knowledge.service
+install -m 644 "$SRC/deploy/3speak-mcp-knowledge.timer" /etc/systemd/system/3speak-mcp-knowledge.timer
 systemctl daemon-reload
 systemctl enable --now 3speak-mcp.service
 systemctl enable --now 3speak-mcp-backup.timer
 systemctl enable --now 3speak-mcp-health.timer
+systemctl enable --now 3speak-mcp-knowledge.timer
+systemctl start 3speak-mcp-knowledge.service   # first clone + knowledge.json
 systemctl restart 3speak-mcp.service
 sleep 2
 curl -fsS http://127.0.0.1:4100/health && echo

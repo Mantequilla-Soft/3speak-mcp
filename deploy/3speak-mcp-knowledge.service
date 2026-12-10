@@ -1,0 +1,19 @@
+[Unit]
+Description=Sync the 3Speak frontend and rebuild the MCP help knowledge base
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=mcp
+Group=mcp
+WorkingDirectory=/srv/3speak-mcp
+Environment=PATH=/opt/node22/bin:/usr/bin:/bin
+Environment=HOME=/srv/3speak-mcp/data
+ExecStart=/srv/3speak-mcp/deploy/knowledge-sync.sh
+TimeoutStartSec=10min
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/srv/3speak-mcp/data

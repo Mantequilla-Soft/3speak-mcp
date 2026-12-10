@@ -27,6 +27,8 @@ export const config = {
   host: process.env.HOST || "127.0.0.1",
   publicUrl,
   dbPath: process.env.DB_PATH || "./data/mcp.sqlite",
+  // Help knowledge base, rebuilt by deploy/knowledge-sync.sh (see src/knowledge.ts).
+  knowledgePath: process.env.KNOWLEDGE_PATH || "./data/knowledge.json",
   // HMAC key for hashing tokens at rest. Required in production.
   tokenPepper: process.env.TOKEN_PEPPER || "",
   checkerUrl: (process.env.CHECKER_URL || "https://checker.3speak.tv").replace(/\/+$/, ""),
