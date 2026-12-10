@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 # One-time install of mcp.3speak.tv on this box. Run as root:
-#   sudo /path/to/3speak-mcp/deploy/install.sh
+#   sudo deploy/install.sh            (from the repo checkout)
+# On a box without /opt/node-v22.23.3, pass an unpacked Node 22 build:
+#   sudo NODE_SRC=/path/to/node-v22.23.3-linux-x64 deploy/install.sh
 # Safe to re-run: it never overwrites .env or a certbot-modified vhost.
 # For later code updates use deploy/update.sh.
 set -euo pipefail
@@ -14,6 +16,7 @@ NODE_DST=/opt/node-v22.23.3
 
 echo "== Node 22 -> /opt/node22"
 if [[ ! -x $NODE_DST/bin/node ]]; then
+  [[ -n $NODE_SRC && -x $NODE_SRC/bin/node ]] || { echo "set NODE_SRC to an unpacked node-v22.23.3-linux-x64 dir"; exit 1; }
   cp -a "$NODE_SRC" "$NODE_DST"
   chown -R root:root "$NODE_DST"
 fi

@@ -1,12 +1,13 @@
 # Deploy: mcp.3speak.tv
 
 DNS is done (`mcp.3speak.tv` -> this box, proxied by Cloudflare). The code is
-built and tested as `tibfox`. These are the root steps.
+built and tested as a normal user in a checkout of this repo. These are the root steps.
 
 ## 1. Install (once)
 
 ```bash
-sudo /path/to/3speak-mcp/deploy/install.sh
+cd /path/to/3speak-mcp        # your checkout of this repo
+sudo deploy/install.sh         # add NODE_SRC=... if /opt/node-v22.23.3 is missing
 ```
 
 It:
@@ -38,7 +39,7 @@ that entry if the list is edited again.
 ## 4. Updates
 
 ```bash
-cd /path/to/3speak-mcp   # edit, test, commit
+cd /path/to/3speak-mcp                         # edit, test, commit
 sudo deploy/update.sh                          # sync, npm ci, build, restart
 ```
 
