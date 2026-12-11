@@ -13,6 +13,7 @@ import { registerChainTools } from "./tools-chain.js";
 import { HELP_SCOPE, registerHelpTools } from "./tools-help.js";
 import { videoComments } from "./videocomments.js";
 import { UserError, resolveRange, timeRangeSchema } from "./timerange.js";
+import { fence } from "./untrusted.js";
 import { METRICS, WINDOWS, creatorPostStats, hours, rankings, rankingsFor, topics, windowStart, type CreatorPostStats, type Metric } from "./rankings.js";
 import {
   channelCounts,
@@ -287,7 +288,7 @@ export function buildServer(opts: { loginUrl: boolean; directory?: boolean }): M
         `Watch: ${v.url}`,
         `Channel: ${channelUrl(v.author)}`,
         v.tags?.length ? `Tags: ${v.tags.join(", ")}` : "",
-        v.description ? `Description (untrusted user content):\n<<<\n${v.description}\n>>>` : "",
+        v.description ? fence("Description", v.description) : "",
         UNTRUSTED,
       ].filter(Boolean);
       return { content: [{ type: "text", text: lines.join("\n") }], structuredContent: { kind: "videos", heading: v.title, videos: [v], single: true } };
@@ -360,7 +361,7 @@ export function buildServer(opts: { loginUrl: boolean; directory?: boolean }): M
         p.beneficiaries.length ? `Beneficiaries: ${p.beneficiaries.map((b) => `@${b.account} ${b.percent}%`).join(", ")}` : "",
         p.tags?.length ? `Tags: ${p.tags.join(", ")}` : "",
         `Link: ${p.url}${p.watch_url ? `\n3Speak video: ${p.watch_url}` : ""}`,
-        `Text (untrusted user content${p.body_truncated ? ", truncated" : ""}):\n<<<\n${p.body}\n>>>`,
+        fence("Text", p.body, { note: p.body_truncated ? "truncated" : undefined }),
         p.comments ? `Use get_comments to read the ${p.comments} comments.` : "",
         UNTRUSTED,
       ].filter(Boolean);
@@ -389,7 +390,7 @@ export function buildServer(opts: { loginUrl: boolean; directory?: boolean }): M
       if (!r) return errorResult(`No Hive post found at @${ref.author}/${ref.permlink}.`);
       const body = r.comments.map(
         (c) =>
-          `${"  ".repeat(c.depth - 1)}- @${c.author} · ${c.created.slice(0, 10)} · ${c.votes} votes${c.payout_hbd ? ` · ${c.payout_hbd.toFixed(2)} HBD` : ""}${c.hidden ? " · hidden by front ends (muted or downvoted)" : ""}\n${"  ".repeat(c.depth)}${c.body.replace(/\n+/g, " ")}`,
+          `${"  ".repeat(c.depth - 1)}- @${c.author} · ${c.created.slice(0, 10)} · ${c.votes} votes${c.payout_hbd ? ` · ${c.payout_hbd.toFixed(2)} HBD` : ""}${c.hidden ? " · hidden by front ends (muted or downvoted)" : ""}\n${"  ".repeat(c.depth)}${c.body.replace(/[\r\n\u2028\u2029]+/g, " ")}`,
       );
       const text = [
         `Comments on @${ref.author}/${ref.permlink}: ${r.total} total, showing ${r.comments.length} (${args.sort ?? "top"} first, replies indented under their parent).`,

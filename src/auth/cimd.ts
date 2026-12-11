@@ -2,6 +2,7 @@ import type { OAuthClientInformationFull } from "@modelcontextprotocol/sdk/share
 import { lookup } from "node:dns/promises";
 import { isIP } from "node:net";
 import { log } from "../log.js";
+import { isAllowedRedirectUri } from "./redirect.js";
 
 // OAuth Client ID Metadata Documents: the client_id is an https URL whose JSON
 // describes the client. We fetch it, so guard against SSRF: https only, public
@@ -21,6 +22,31 @@ function isPrivateAddress(ip: string): boolean {
   return v6 === "::1" || v6 === "::" || v6.startsWith("fc") || v6.startsWith("fd") || v6.startsWith("fe80");
 }
 
+/**
+ * The client described by a fetched metadata document. Throws if the document is
+ * not for this client_id or lists no usable redirect URI. Redirect URIs with a
+ * scheme or form we do not send browsers to are dropped (see redirect.ts).
+ */
+export function clientFromDocument(clientId: string, doc: any): OAuthClientInformationFull {
+  if (!doc || typeof doc !== "object") throw new Error("document is not a JSON object");
+  if (doc.client_id !== clientId) throw new Error("client_id in document does not match its URL");
+  if (!Array.isArray(doc.redirect_uris) || !doc.redirect_uris.length) throw new Error("no redirect_uris");
+  if (doc.redirect_uris.some((u: unknown) => typeof u !== "string" || !URL.canParse(u))) throw new Error("bad redirect_uris");
+  const redirectUris = (doc.redirect_uris as string[]).filter(isAllowedRedirectUri);
+  const dropped = doc.redirect_uris.length - redirectUris.length;
+  if (!redirectUris.length) throw new Error("no allowed redirect_uris");
+  if (dropped) log.warn("client metadata document: redirect_uris dropped", { client_id: clientId.slice(0, 200), dropped });
+  return {
+    client_id: clientId,
+    client_name: typeof doc.client_name === "string" ? doc.client_name : new URL(clientId).hostname,
+    redirect_uris: redirectUris,
+    grant_types: doc.grant_types,
+    response_types: doc.response_types,
+    // Metadata-document clients are public clients here (no stored secret).
+    token_endpoint_auth_method: "none",
+  } as OAuthClientInformationFull;
+}
+
 export async function fetchClientMetadataDocument(clientId: string): Promise<OAuthClientInformationFull | undefined> {
   const hit = cache.get(clientId);
   if (hit && Date.now() - hit.at < TTL) return hit.client;
@@ -34,19 +60,7 @@ export async function fetchClientMetadataDocument(clientId: string): Promise<OAu
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     const text = await res.text();
     if (text.length > MAX_BYTES) throw new Error("document too large");
-    const doc = JSON.parse(text);
-    if (doc.client_id !== clientId) throw new Error("client_id in document does not match its URL");
-    if (!Array.isArray(doc.redirect_uris) || !doc.redirect_uris.length) throw new Error("no redirect_uris");
-    if (doc.redirect_uris.some((u: unknown) => typeof u !== "string" || !URL.canParse(u))) throw new Error("bad redirect_uris");
-    client = {
-      client_id: clientId,
-      client_name: typeof doc.client_name === "string" ? doc.client_name : url.hostname,
-      redirect_uris: doc.redirect_uris,
-      grant_types: doc.grant_types,
-      response_types: doc.response_types,
-      // Metadata-document clients are public clients here (no stored secret).
-      token_endpoint_auth_method: "none",
-    } as OAuthClientInformationFull;
+    client = clientFromDocument(clientId, JSON.parse(text));
   } catch (e) {
     log.warn("client metadata document rejected", { client_id: clientId.slice(0, 200), err: String((e as Error).message) });
     client = undefined;

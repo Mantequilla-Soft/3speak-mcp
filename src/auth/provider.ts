@@ -3,25 +3,35 @@ import type { OAuthServerProvider, AuthorizationParams } from "@modelcontextprot
 import type { OAuthRegisteredClientsStore } from "@modelcontextprotocol/sdk/server/auth/clients.js";
 import type { AuthInfo } from "@modelcontextprotocol/sdk/server/auth/types.js";
 import type { OAuthClientInformationFull, OAuthTokens, OAuthTokenRevocationRequest } from "@modelcontextprotocol/sdk/shared/auth.js";
-import { InvalidGrantError, InvalidTokenError, InvalidRequestError } from "@modelcontextprotocol/sdk/server/auth/errors.js";
+import { CustomOAuthError, InvalidGrantError, InvalidTokenError, InvalidRequestError } from "@modelcontextprotocol/sdk/server/auth/errors.js";
 import { randomUUID } from "node:crypto";
 import { config } from "../config.js";
 import { db, hashToken, now, randomToken } from "../db.js";
 import { log } from "../log.js";
 import { fetchClientMetadataDocument } from "./cimd.js";
+import { isAllowedRedirectUri, redirectUriProblem } from "./redirect.js";
 
 export const SCOPES = ["read", "prepare"] as const;
 
 // --- clients (DCR + client ID metadata documents) ------------------------------
+// Redirect URIs are checked where they come in (registration, metadata document)
+// and again when read back, so a client stored before a rule existed cannot use
+// an address the rules refuse. See redirect.ts.
 
 const clientsStore: OAuthRegisteredClientsStore = {
   async getClient(clientId: string) {
     if (clientId.startsWith("https://")) return fetchClientMetadataDocument(clientId);
     const row = db.prepare("SELECT data FROM clients WHERE client_id = ?").get(clientId) as { data: string } | undefined;
-    return row ? (JSON.parse(row.data) as OAuthClientInformationFull) : undefined;
+    if (!row) return undefined;
+    const client = JSON.parse(row.data) as OAuthClientInformationFull;
+    return { ...client, redirect_uris: (client.redirect_uris || []).filter(isAllowedRedirectUri) };
   },
   async registerClient(client) {
     const full = client as OAuthClientInformationFull;
+    for (const uri of full.redirect_uris || []) {
+      const problem = redirectUriProblem(uri);
+      if (problem) throw new CustomOAuthError("invalid_redirect_uri", `redirect_uri refused: ${problem}`);
+    }
     if (!full.client_id) full.client_id = randomUUID();
     full.client_id_issued_at ??= now();
     db.prepare("INSERT INTO clients (client_id, data, created_at) VALUES (?, ?, ?)").run(full.client_id, JSON.stringify(full), now());
@@ -61,6 +71,10 @@ export function loadAuthRequest(id: string): StoredAuthRequest | null {
 export function completeAuthRequest(id: string, username: string): string {
   const req = loadAuthRequest(id);
   if (!req) throw new Error("This sign-in request expired. Start again from ChatGPT or Claude.");
+  if (!isAllowedRedirectUri(req.redirectUri)) {
+    db.prepare("DELETE FROM auth_requests WHERE id = ?").run(id);
+    throw new Error("This app's return address is not allowed. Start again from ChatGPT or Claude.");
+  }
   db.prepare("DELETE FROM auth_requests WHERE id = ?").run(id);
   const code = randomToken();
   db.prepare(
@@ -135,6 +149,13 @@ export const provider: OAuthServerProvider = {
   },
 
   async authorize(client: OAuthClientInformationFull, params: AuthorizationParams, res: Response) {
+    // getClient already dropped refused redirect URIs; check the one in use again.
+    // Answer directly: an error thrown here would be redirected to that address.
+    const problem = redirectUriProblem(params.redirectUri);
+    if (problem) {
+      res.status(400).json({ error: "invalid_request", error_description: `redirect_uri refused: ${problem}` });
+      return;
+    }
     const id = randomToken(18);
     const stored: StoredAuthRequest = {
       clientId: client.client_id,

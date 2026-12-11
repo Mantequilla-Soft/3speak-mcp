@@ -7,6 +7,7 @@ import { fetchJson } from "../http.js";
 import { log } from "../log.js";
 import { esc, page, pageCsp } from "../pages.js";
 import { completeAuthRequest, loadAuthRequest } from "./provider.js";
+import { isAllowedRedirectUri } from "./redirect.js";
 
 // The Hive login page behind /oauth/authorize. The user proves control of an
 // account by signing a one-time challenge with their posting key (Keychain or
@@ -16,11 +17,15 @@ export const loginRouter = express.Router();
 
 const limiter = makeLimiter(10 * 60_000, 40);
 
+/** Where the user returns to, for the page text: the web host, or the app scheme with its host. */
 function hostOf(u: string): string {
   try {
-    return new URL(u).host;
+    const url = new URL(u);
+    if (url.protocol === "https:" || url.protocol === "http:") return url.host;
+    const scheme = url.protocol.slice(0, -1);
+    return url.host ? `${scheme}://${url.host}` : scheme;
   } catch {
-    return u;
+    return "?";
   }
 }
 
@@ -31,6 +36,10 @@ loginRouter.get("/oauth/login", (req: Request, res: Response) => {
   const ar = loadAuthRequest(id);
   if (!ar) {
     res.status(400).send(page("Sign-in expired", `<div class="card"><h1>This sign-in link expired</h1><p>Start the connection again from ChatGPT or Claude.</p></div>`));
+    return;
+  }
+  if (!isAllowedRedirectUri(ar.redirectUri)) {
+    res.status(400).send(page("Sign-in refused", `<div class="card"><h1>This sign-in cannot continue</h1><p>The app asked to return to an address that is not allowed.</p></div>`));
     return;
   }
   const hs = config.hivesignerApp
