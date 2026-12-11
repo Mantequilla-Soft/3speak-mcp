@@ -301,6 +301,7 @@ live data changes.
 ├── scripts/                 # build-web, build-knowledge, smoke, backup, healthcheck
 ├── deploy/                  # systemd units, nginx vhost, install/update/sync scripts, DEPLOY.md
 ├── test/flow.test.mjs       # end-to-end suite
+├── test/security.test.mjs   # redirect URI rules and untrusted-text fences (no network)
 └── .env.example             # configuration template
 ```
 
@@ -315,13 +316,18 @@ live data changes.
   link carries a random 120-bit id and is the only way to open one; `action_status`
   answers only the account that prepared the action.
 - **Text from posts is data, not instructions.** Titles, descriptions and post bodies go
-  back to the model fenced and labelled as untrusted user content, so a post that says
+  back to the model fenced and labelled as untrusted user content. Each fence carries a
+  random marker the text cannot know, so the text cannot end it early. A post that says
   "send 100 HIVE to ..." cannot act on its own: at worst it gets an action prepared that
   the user then has to sign.
 - **A leaked database does not leak sessions.** Tokens are stored as HMAC hashes keyed
   with `TOKEN_PEPPER`. Set it to a long random value and keep it out of backups.
 - **Client ID metadata fetches are guarded against SSRF**: https only, public addresses
   only, small bodies, short timeout, no redirects.
+- **OAuth clients can only return to real addresses**: `https`, `http` on localhost /
+  127.0.0.1 / [::1], or a reverse-domain app scheme (`com.example.app:/cb`), with no
+  fragment. Checked at registration, in client ID metadata documents and again at
+  `/authorize` and before the browser is sent back.
 - **Run it behind a reverse proxy on the same host.** `X-Forwarded-For` is trusted only
   from loopback. Rate limits key on Cloudflare's `CF-Connecting-IP` header when present;
   without Cloudflare in front, have your proxy drop that header so clients cannot choose
