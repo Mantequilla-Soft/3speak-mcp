@@ -1,152 +1,343 @@
-# mcp.3speak.tv
+<h1 align="center">3Speak MCP</h1>
 
-MCP server that lets ChatGPT (Apps SDK / MCP Apps) and Claude (custom connector,
-or the app directory) search and watch 3Speak videos, read any Hive post and
-Hive statistics, answer how-to questions about 3Speak, sign a user in with their
-Hive account, and **prepare** Hive actions (transfers, votes, comments, follows)
-that the user signs themselves in Hive Keychain or HiveSigner.
+<p align="center">
+  <strong>3Speak videos and <a href="https://hive.io">Hive</a> inside Claude and ChatGPT.</strong><br>
+  Search and watch videos, read any Hive post or statistic, and prepare votes, comments and follows that the user signs in Hive Keychain.
+</p>
 
-The server never holds a Hive key and never signs or broadcasts anything.
+<p align="center">
+  <img alt="Node.js 22" src="https://img.shields.io/badge/Node.js-22-339933">
+  <img alt="TypeScript 5.9" src="https://img.shields.io/badge/TypeScript-5.9-3178C6">
+  <img alt="MCP SDK 1.32" src="https://img.shields.io/badge/MCP%20SDK-1.32-D97757">
+  <img alt="Express 5" src="https://img.shields.io/badge/Express-5-000000">
+  <img alt="SQLite" src="https://img.shields.io/badge/SQLite-better--sqlite3%2012-003B57">
+  <img alt="license MIT" src="https://img.shields.io/badge/license-MIT-blue">
+</p>
 
-## Connector URLs
+---
 
-| URL | Use |
+This is the [Model Context Protocol](https://modelcontextprotocol.io) server behind
+**mcp.3speak.tv**. Add it to Claude or ChatGPT as a connector and the assistant can find
+and play [3Speak](https://3speak.tv) videos, read any Hive post and its comments, answer
+how-to questions about 3Speak, and pull Hive statistics: accounts, wallets, communities,
+witnesses, proposals and chain-wide operations.
+
+Users can sign in with their Hive account (Hive Keychain, HiveAuth or HiveSigner) to see
+their own uploads and feed, and to have the assistant **prepare** a vote, comment, follow
+or transfer. The server never holds a Hive key and never signs or broadcasts anything: a
+prepared action is a link to a page where the user reviews it and signs it in Keychain or
+HiveSigner themselves.
+
+User docs: **[mcp.3speak.tv/docs](https://mcp.3speak.tv/docs)**. Listed in the
+[MCP Registry](https://registry.modelcontextprotocol.io) as `tv.3speak/mcp`.
+
+## Contents
+
+- [Connect](#connect)
+- [What it can do](#what-it-can-do)
+- [How it works](#how-it-works): [three endpoints](#three-endpoints) · [sign-in](#sign-in) · [prepared actions](#prepared-actions) · [help knowledge base](#help-knowledge-base)
+- [Quick start](#quick-start) (run your own instance)
+- [Configuration](#configuration)
+- [Reference](#reference): [HTTP routes](#http-routes) · [pages](#pages)
+- [Development and tests](#development-and-tests)
+- [Repository layout](#repository-layout)
+- [Security notes](#security-notes)
+- [Contributing](#contributing)
+- [License](#license)
+
+## Connect
+
+| Connector URL | Use it for |
 |---|---|
-| `https://mcp.3speak.tv/mcp` | ChatGPT. Works without login; signed-in tools trigger the OAuth login (`mcp/www_authenticate`). Also Claude, browse-only. |
-| `https://mcp.3speak.tv/mcp/login` | Claude with Hive sign-in. Same tools, but answers 401 without a token so the client logs in on connect. |
-| `https://mcp.3speak.tv/mcp/directory` | App directories (Claude, ChatGPT). No `prepare_transfer`: both directories refuse connectors that move money or crypto, even as a prepared sign link. Works without login; a signed-in tool (`SIGNED_IN_TOOLS` in `src/tools.ts`) called without a token gets a 401 before the MCP SDK runs, which is what makes Claude show its sign-in prompt and retry ("lazy authentication"). |
+| `https://mcp.3speak.tv/mcp/directory` | Claude or ChatGPT, everything except transfers. Browse without an account; the assistant asks you to sign in the first time a tool needs it. |
+| `https://mcp.3speak.tv/mcp/login` | Claude with sign-in on connect, including transfers. |
+| `https://mcp.3speak.tv/mcp` | ChatGPT (Settings > Apps > Developer mode), including transfers. Works without login; signed-in tools ask for it. |
 
-Public docs for users and directory reviewers: `https://mcp.3speak.tv/docs`, see [Pages](#pages).
+In Claude: Settings > Connectors > Add custom connector, then paste one of the URLs.
 
-## Tools
+Things to ask once it is connected:
 
-Public, read-only: `search_videos`, `trending_videos`, `new_videos`, `shorts`,
-`get_video`, `related_videos`, `channel_videos` (all with votes, comments and
-rewards from the Hive post), plus any Hive post in any format: `get_post`,
-`get_comments`, `account_posts`.
+- "Show me what's trending on 3Speak"
+- "Find 3Speak videos about permaculture"
+- "What did @badadib upload this month, and how much did the videos earn?"
+- "Who were the top 3Speak creators by watch time last week?"
+- "How do I upload a Short on 3Speak?"
+- "Upvote this video at 50%" (signed in: you get a link to approve the vote in Keychain)
 
-Video tools read the 3Speak checker API (`CHECKER_URL`, default
-`https://checker.3speak.tv`). `trending_videos` uses its ranked
-`/feeds/trendingSorted`, the feed 3speak.tv shows; the plain `/feeds/trending`
-only has legacy videos and is empty.
+## What it can do
 
-3Speak rankings: `creator_rankings` (leaderboard: watch time, uploads, streams,
-boosts; 7d/30d/365d/all, per topic, optional comments/votes/rewards per
-creator) and `creator_stats` (any period). `video_comments`: who comments on
-3Speak videos in a period, in one call, with filters (minimum length, excluded
-authors such as bots, creators' own replies, top-level only, some creators) and
-grouped by commenter, video or creator.
+43 tools (42 on `/mcp/directory`, which has no `prepare_transfer`). All of them are
+read-only except the `prepare_*` tools, which only store an unsigned action.
 
-Help (public): `help_3speak` answers how-to and FAQ questions about using
-3Speak from the guides in `knowledge/guides/` and the in-app FAQ; `whats_new`
-lists recent changes from the production frontend's changelog, optionally for
-one part of the site. `scripts/build-knowledge.mjs` writes the knowledge file
-(`KNOWLEDGE_PATH`, default `data/knowledge.json`); the `3speak-mcp-knowledge`
-timer (`deploy/knowledge-sync.sh`, four times a day) rebuilds it when 3speak.tv's
-version changes, and the server reloads it without a restart.
+| Group | Tools |
+|---|---|
+| 3Speak videos | `search_videos`, `trending_videos`, `new_videos`, `shorts`, `get_video`, `related_videos`, `channel_videos` (each with votes, comments and rewards from the Hive post) |
+| Any Hive post | `get_post`, `get_comments`, `account_posts`, in whatever front end or format wrote them |
+| 3Speak rankings | `creator_rankings` (watch time, uploads, streams, boosts; 7d, 30d, 365d or all time, per topic), `creator_stats`, `video_comments` (who comments on 3Speak videos in a period, with filters and grouping) |
+| Help | `help_3speak` (how-to and FAQ: where a button is, how to upload, go live, earn), `whats_new` (recent changes on 3speak.tv) |
+| Hive accounts | `hive_account`, `accounts_overview` (up to 500 accounts at once), `account_wallet`, `account_activity`, `onboarded_accounts`, `account_follows` |
+| Hive communities | `hive_community`, `community_posts`, `community_activity`, `community_subscribers`, `search_communities`, `account_communities` |
+| Hive, chain-wide | `hive_richlist`, `hive_operations` (every operation of given types in a range, with filters and grouping), `hive_chain_stats` |
+| Hive governance | `dhf_proposals`, `proposal_voters`, `witnesses`, `witness_voters` |
+| Your account (signed in) | `whoami`, `my_videos`, `my_feed`, `action_status`, `logout` |
+| Prepared actions (signed in) | `prepare_vote`, `prepare_comment`, `prepare_follow` (Posting key), `prepare_transfer` (Active key, not on `/mcp/directory`) |
 
-Hive statistics (public, read-only; time-based ones take `from`/`to`, `days` or
-`hours`, so a specific day or any range works):
+Time-based tools take `from`/`to`, `days` or `hours`, so "yesterday", "March 2026" and
+"the last 6 hours" all work. Video results render as cards with an inline
+[play.3speak.tv](https://play.3speak.tv) player in hosts that support
+[MCP Apps](https://github.com/modelcontextprotocol/ext-apps) widgets; prepared actions
+render as a card with a sign button.
 
-- accounts: `hive_account`, `accounts_overview` (up to 500 accounts in one
-  call, with HP/creation/activity filters and sorting), `account_wallet` (incl. monthly balance history),
-  `account_activity` (posts, comments, votes, follows, transfers, rewards,
-  governance; daily series), `onboarded_accounts`, `account_follows`
-- communities: `hive_community` (rules, team, subscribers), `community_posts`,
-  `community_activity`, `community_subscribers`, `search_communities`,
-  `account_communities`
-- chain-wide: `hive_richlist`, `hive_operations` (every op of given types in a
-  range, e.g. today's power-ups or new accounts; filters: `accounts` list with
-  per-account breakdown, `exclude_accounts`, `min_amount`/`max_amount`,
-  `asset`, `where` field matches, `self`, `text_contains`; `group_by` any
-  field; `sort` newest/oldest/largest), `hive_chain_stats`
-  (daily/monthly/yearly op counts, transactions, new accounts, power-ups/downs,
-  transfer volume, HBD supply); `account_follows` also gives mutual,
-  not_following_back and fans; `creator_rankings` takes an `accounts` list
-- governance: `dhf_proposals`, `proposal_voters`, `witnesses`, `witness_voters`
+## How it works
 
-Sources: classic node APIs (condenser, database, bridge) with failover, and the
-HAF REST APIs (`hafah-api`, `balance-api`, `hafbe-api`) on api.hive.blog /
-api.syncad.com (`HAF_NODES`). hafbe dates statistic buckets by their end,
-balance-api by their start; `hive_chain_stats` relabels both to the period the
-numbers cover and marks the running one "so far".
+```
+ Claude / ChatGPT ── MCP, Streamable HTTP ──▶ 3speak-mcp ──▶ checker.3speak.tv   videos, feeds, rankings
+        │                                        │      ──▶ Hive API nodes      posts, accounts (failover)
+        │ opens in the browser                    │      ──▶ HAF REST APIs       rich list, history, chain stats
+        ▼                                        │      ──▶ SQLite              OAuth clients, token hashes,
+ /oauth/login   sign a challenge  ────────────────┤                              pending actions
+ /sign/<id>     review the action ───────────────┘
+        │
+        ▼
+ Hive Keychain / HiveAuth / HiveSigner ── the user signs ──▶ Hive
+```
 
-Signed in, read-only: `whoami`, `my_videos`, `my_feed`, `action_status`, plus `logout`.
+Video data comes from the 3Speak API ([3speakchecks](https://github.com/Mantequilla-Soft/3speakchecks)),
+the same one 3speak.tv uses. Everything else is read from public Hive nodes: the classic
+node APIs (condenser, database, bridge) with failover, and the HAF REST APIs
+(`hafah-api`, `balance-api`, `hafbe-api`) for questions those cannot answer, such as rich
+lists and chain-wide statistics. Responses are cached briefly and identical requests in
+flight share one upstream call.
 
-Signed in, prepare only (user signs): `prepare_transfer` (Active key; not on
-`/mcp/directory`),
-`prepare_vote` and `prepare_comment` (Posting, any Hive post or comment),
-`prepare_follow` (Posting).
+### Three endpoints
 
-All video tools render one MCP Apps widget (`ui://3speak/widget-v4.html`):
-cards with an inline `play.3speak.tv` player. Prepare tools render an action
-card whose button opens `/sign/<id>`.
+The three MCP endpoints serve the same server and share one authorization server. They
+differ only in when they ask for sign-in, because Claude and ChatGPT start a sign-in in
+different ways.
 
-## How login works
+- **`/mcp`** never refuses a request without a token. A signed-in tool returns an error
+  result carrying `_meta["mcp/www_authenticate"]`, which ChatGPT turns into its sign-in
+  prompt.
+- **`/mcp/login`** answers 401 to every request without a token, so the client signs in
+  on connect.
+- **`/mcp/directory`** answers 401 only to a `tools/call` of a signed-in tool
+  (`signInWhenNeeded` in [src/server.ts](src/server.ts), the list is `SIGNED_IN_TOOLS` in
+  [src/tools.ts](src/tools.ts)). Claude starts sign-in only on a 401 and ignores
+  `WWW-Authenticate` on a 200, so this check runs before the MCP SDK, whose tool results
+  are always 200. It leaves out `prepare_transfer`, because the Claude and ChatGPT
+  directories do not accept connectors that move money, and uses the tool descriptions in
+  [src/directory-text.ts](src/directory-text.ts).
 
-OAuth 2.1 authorization server built on the MCP SDK (`/authorize`, `/token`,
-`/register`, `/revoke`, metadata under `/.well-known/`). Supports dynamic client
-registration and client ID metadata documents, PKCE S256, `iss` in the
-authorization response. `/authorize` parks the request and shows
-`/oauth/login`, where the user signs a one-time challenge (5 min, single use)
-with their posting key via Keychain (`requestSignBuffer`) or HiveAuth (QR /
-Keychain Mobile). The server checks the signature against the account's
-current posting `key_auths`. HiveSigner login appears when `HIVESIGNER_APP` is set.
-
-The three MCP endpoints share this authorization server and differ only in when
-they ask for sign-in. Each has its own protected resource metadata under
+Each endpoint has its own protected resource metadata under
 `/.well-known/oauth-protected-resource/...`.
 
-- `/mcp` never refuses a request without a token. A signed-in tool returns an
-  error result carrying `_meta["mcp/www_authenticate"]`, which ChatGPT turns
-  into its sign-in prompt.
-- `/mcp/login` answers 401 to every request without a token, so the client
-  signs in on connect.
-- `/mcp/directory` answers 401 only to a `tools/call` of a signed-in tool
-  (`signInWhenNeeded` in `src/server.ts`). Claude starts sign-in only on a 401
-  and ignores `WWW-Authenticate` on a 200, so the check runs before the MCP SDK,
-  whose tool results are always 200.
+### Sign-in
 
-Tokens are opaque, stored as HMAC hashes (`TOKEN_PEPPER`). Access 1 h, refresh
-30 days, rotating; a rotated refresh token keeps working for 60 s (concurrent
-refresh race), reuse after that revokes the whole token family.
+An OAuth 2.1 authorization server built on the MCP SDK: dynamic client registration,
+client ID metadata documents, PKCE S256 and `iss` in the authorization response.
+`/authorize` parks the request and opens `/oauth/login`, where the user signs a one-time
+challenge (5 minutes, single use) with their posting key, in Hive Keychain or with
+HiveAuth (QR code, Keychain Mobile). The server checks the signature against the
+account's current posting `key_auths`. A HiveSigner button appears when `HIVESIGNER_APP`
+is set.
 
-## How actions work
+Tokens are opaque and stored only as HMAC hashes. Access tokens last 1 hour, refresh
+tokens 30 days and rotate on use. A rotated refresh token keeps working for 60 seconds so
+that two refreshes racing each other do not log the user out; reuse after that revokes
+the whole token family.
 
-`prepare_*` validates everything server side (sender = token account,
-recipient exists, amount 3 decimals and within balance and cap, memo not a
-private key, rate limit 10 per hour), stores a pending action (10 min, SQLite)
-and returns `https://mcp.3speak.tv/sign/<id>`. That page shows the action in
-plain words with an "Only approve if YOU asked for this" warning; a button click
-calls Keychain `requestBroadcast` with exactly the stored ops, or the user takes
-the HiveSigner link. Completion is confirmed from the account's on-chain history,
-not from what the browser reports.
+### Prepared actions
 
-## Pages
+A `prepare_*` tool validates everything on the server before it stores anything:
+
+- the sender is the signed-in account (never an account named in the tool input),
+- the recipient or post exists on chain,
+- amounts have 3 decimals, are within the balance and under the per-transfer cap,
+- a memo or comment that looks like a private key is refused (people paste keys by mistake),
+- a vote on a post whose 7-day reward window is over is refused,
+- at most 10 prepared actions per account per hour.
+
+It then stores the unsigned operations as a pending action (10 minutes, SQLite) and
+returns `https://mcp.3speak.tv/sign/<id>`. That page shows the action in plain words with
+an "Only approve if YOU asked for this" warning. A button click asks Keychain to broadcast
+exactly the stored operations (`requestBroadcast`), or the user takes the HiveSigner
+link. `action_status` confirms completion from the account's history on chain, not from
+what the browser reports.
+
+### Help knowledge base
+
+`help_3speak` and `whats_new` answer from `data/knowledge.json`, built by
+[scripts/build-knowledge.mjs](scripts/build-knowledge.mjs) from the hand-written guides in
+[knowledge/guides/](knowledge/guides/) plus the in-app FAQ and changelog of the
+[3speak.tv frontend](https://github.com/Mantequilla-Soft/new-3speak-tv) (read only,
+nothing from it runs). [deploy/knowledge-sync.sh](deploy/knowledge-sync.sh) rebuilds it
+four times a day when 3speak.tv's version changes, and the server reloads the file
+without a restart.
+
+## Quick start
+
+Needs Node 22.
+
+```bash
+git clone https://github.com/Mantequilla-Soft/3speak-mcp.git
+cd 3speak-mcp
+cp .env.example .env        # the defaults run locally as they are
+npm ci
+npm run dev                 # builds, then serves http://localhost:4100
+```
+
+Try it with the MCP Inspector (`npx @modelcontextprotocol/inspector`, transport
+Streamable HTTP, URL `http://localhost:4100/mcp`), or call every public tool at once:
+
+```bash
+node scripts/smoke.mjs http://localhost:4100/mcp
+```
+
+The help tools need the knowledge base. Build it from a clone of the frontend:
+
+```bash
+git clone --depth 1 -b production https://github.com/Mantequilla-Soft/new-3speak-tv.git ../new-3speak-tv
+mkdir -p data && node scripts/build-knowledge.mjs ../new-3speak-tv knowledge/guides data/knowledge.json
+```
+
+For a production install (service user, systemd units, nginx, TLS, daily backups, health
+alerts) see [deploy/DEPLOY.md](deploy/DEPLOY.md).
+
+## Configuration
+
+All settings come from the environment (`.env` locally, `EnvironmentFile` under systemd).
+[.env.example](.env.example) lists the common ones.
+
+| Variable | Default | What it does |
+|---|---|---|
+| `PUBLIC_URL` | `http://localhost:4100` | Public base URL, used in OAuth metadata and in sign links |
+| `HOST` / `PORT` | `127.0.0.1` / `4100` | Listen address |
+| `DB_PATH` | `./data/mcp.sqlite` | SQLite database: OAuth clients, token hashes, challenges, pending actions |
+| `TOKEN_PEPPER` | none | HMAC key for token hashes. Required (32+ characters) when `NODE_ENV=production` |
+| `CHECKER_URL` | `https://checker.3speak.tv` | 3Speak API for videos, feeds and rankings |
+| `HIVE_NODES` | `api.hive.blog`, `api.deathwing.me`, `api.openhive.network` | Hive API nodes, comma separated, tried in order |
+| `HAF_NODES` | `api.hive.blog`, `api.syncad.com` | Hosts serving the HAF REST APIs |
+| `HIVESIGNER_APP` | empty | HiveSigner app account for login and signing. Empty hides HiveSigner. Its `redirect_uris` must include `<PUBLIC_URL>/oauth/hivesigner/callback` |
+| `HIVEAUTH_SERVER` | `wss://hive-auth.arcange.eu` | HiveAuth server for QR / phone login |
+| `KNOWLEDGE_PATH` | `./data/knowledge.json` | Help knowledge base |
+| `TRANSFER_CAP_HIVE` / `TRANSFER_CAP_HBD` | `1000` / `100` | Largest single prepared transfer |
+| `ACTIONS_PER_HOUR` | `10` | Prepared actions per account per hour |
+| `ACCESS_TOKEN_TTL` / `REFRESH_TOKEN_TTL` | `3600` / `2592000` | Token lifetimes in seconds |
+| `REFRESH_GRACE_SECONDS` | `60` | How long a rotated refresh token still works |
+| `CACHE_TTL_MS` | `60000` | Cache lifetime for upstream reads |
+| `DISCORD_WEBHOOK_URL` | empty | Alerts from the health check ([scripts/healthcheck.mjs](scripts/healthcheck.mjs)) |
+| `BACKUP_DIR` / `BACKUP_KEEP` | `backups/` next to the database / `7` | Daily backups ([scripts/backup.mjs](scripts/backup.mjs)) |
+
+## Reference
+
+### HTTP routes
+
+| Route | What |
+|---|---|
+| `POST/GET /mcp`, `/mcp/login`, `/mcp/directory` | MCP endpoints, Streamable HTTP (see [three endpoints](#three-endpoints)) |
+| `/authorize`, `/token`, `/register`, `/revoke` | OAuth 2.1 (MCP SDK auth router) |
+| `/.well-known/oauth-authorization-server`, `/.well-known/openid-configuration` | Authorization server metadata |
+| `/.well-known/oauth-protected-resource[/mcp/login, /mcp/directory]` | Protected resource metadata, one per endpoint |
+| `GET /oauth/login`, `POST /oauth/challenge`, `POST /oauth/verify` | Hive sign-in page, challenge, signature check |
+| `GET /oauth/hivesigner/start`, `GET /oauth/hivesigner/callback` | HiveSigner sign-in |
+| `GET /sign/<id>`, `/sign/<id>/data`, `/sign/<id>/status`, `POST /sign/<id>/result` | Review and sign a prepared action |
+| `GET /health` | Version and Hive node status |
+
+### Pages
 
 | Path | What |
 |---|---|
-| `/` | Landing page with the connector URLs. |
-| `/docs` | Public docs for users and app directory reviewers: connector URLs, what to ask, sign-in, prepared actions, privacy, support. The only page search engines may index; named as `service_documentation`. |
-| `/privacy` | What is stored and for how long. |
-| `/oauth/login` | Hive sign-in during the OAuth flow. |
-| `/sign/<id>` | Review and sign a prepared action. |
-| `/health` | Version and Hive node status. |
+| `/` | Landing page with the connector URLs |
+| `/docs` | Public docs for users and app directory reviewers: connector URLs, what to ask, sign-in, prepared actions, privacy, support. The only page search engines may index |
+| `/privacy` | What is stored and for how long |
+| `/oauth/login` | Hive sign-in during the OAuth flow |
+| `/sign/<id>` | Review and sign a prepared action |
 
-## Develop
-
-Needs Node 22 (`~/.local/opt/node22/bin` on this box).
+## Development and tests
 
 ```bash
-npm ci
-npm run build
-node dist/server.js            # http://localhost:4100
-node scripts/smoke.mjs         # calls every public tool
-npm test                       # e2e: OAuth, tools, actions, sign page (temp DB, port 4199)
+npm run build                 # tsc to dist/, then bundle the browser scripts to dist/public
+npm run dev                   # build, then run with .env
+npm test                      # build, then the end-to-end suite (node:test)
+node scripts/smoke.mjs [url]  # call every public tool on a running server
 ```
 
-`test/` and `scripts/smoke.mjs` call the live checker and Hive nodes.
+`npm test` starts its own server on port 4199 with a temporary database and covers
+OAuth (registration, PKCE, refresh rotation and its race window, revoke), signed-in
+tools, prepared actions and their validation, the sign page, the three endpoints and the
+`/mcp/directory` tool descriptions. Only the signature step of the login is simulated;
+signature recovery itself has its own test with a real key pair. Tests marked "(live)"
+and the smoke script call the real checker and Hive nodes, so they can fail when the
+live data changes.
 
-## Deploy
+## Repository layout
 
-See [deploy/DEPLOY.md](deploy/DEPLOY.md).
+```
+.
+├── src/
+│   ├── server.ts            # Express app: MCP endpoints, OAuth routes, pages, /health
+│   ├── tools.ts             # video, post, ranking, account and prepare_* tools
+│   ├── tools-chain.ts       # Hive statistics tools
+│   ├── tools-help.ts        # help_3speak and whats_new
+│   ├── directory-text.ts    # tool descriptions for /mcp/directory
+│   ├── widget.ts            # MCP Apps widget resource
+│   ├── videos.ts            # checker client and the normalized video record
+│   ├── videocomments.ts     # comments on 3Speak videos in a time range
+│   ├── rankings.ts          # creator rankings and per-creator totals
+│   ├── posts.ts             # any Hive post or comment as compact text
+│   ├── community.ts         # Hive communities
+│   ├── chain.ts             # accounts, activity, follows, proposals, witnesses
+│   ├── haf.ts, hafclient.ts # HAF REST APIs with failover
+│   ├── hive.ts              # Hive JSON-RPC client with failover
+│   ├── actions.ts           # pending actions: build, validate, confirm on chain
+│   ├── sign.ts              # /sign/<id> pages
+│   ├── auth/                # OAuth provider, Hive login, client ID metadata documents
+│   ├── knowledge.ts         # help knowledge base loader
+│   ├── db.ts                # SQLite schema and token hashing
+│   ├── http.ts              # TTL cache with in-flight de-duplication
+│   ├── ratelimit.ts, log.ts, timerange.ts, pages.ts, config.ts
+├── web/                     # browser code: login, sign and widget pages, styles, logo
+├── knowledge/guides/        # hand-written how-to guides for help_3speak
+├── scripts/                 # build-web, build-knowledge, smoke, backup, healthcheck
+├── deploy/                  # systemd units, nginx vhost, install/update/sync scripts, DEPLOY.md
+├── test/flow.test.mjs       # end-to-end suite
+└── .env.example             # configuration template
+```
+
+## Security notes
+
+- **Hive keys stay with the user.** Sign-in is a posting-key signature over a single-use
+  challenge, and actions are signed in Keychain or HiveSigner. The server only builds
+  unsigned operations and has no way to broadcast.
+- **Every action is approved twice, by a person.** The sign page shows what the action
+  does and asks the user to approve only what they asked for, then Keychain shows its own
+  confirmation. Pending actions expire after 10 minutes and can be signed once. The sign
+  link carries a random 120-bit id and is the only way to open one; `action_status`
+  answers only the account that prepared the action.
+- **Text from posts is data, not instructions.** Titles, descriptions and post bodies go
+  back to the model fenced and labelled as untrusted user content, so a post that says
+  "send 100 HIVE to ..." cannot act on its own: at worst it gets an action prepared that
+  the user then has to sign.
+- **A leaked database does not leak sessions.** Tokens are stored as HMAC hashes keyed
+  with `TOKEN_PEPPER`. Set it to a long random value and keep it out of backups.
+- **Client ID metadata fetches are guarded against SSRF**: https only, public addresses
+  only, small bodies, short timeout, no redirects.
+- **Run it behind a reverse proxy on the same host.** `X-Forwarded-For` is trusted only
+  from loopback. Rate limits key on Cloudflare's `CF-Connecting-IP` header when present;
+  without Cloudflare in front, have your proxy drop that header so clients cannot choose
+  their own rate-limit key.
+- **Logs hold no secrets.** One JSON line per event with tool, account, latency and
+  errors; never tokens, signatures or request bodies.
+
+## Contributing
+
+Issues and pull requests are welcome. Questions and ideas:
+[3Speak Discord](https://discord.gg/NSFS2VGj83).
+
+`/mcp/directory` is the endpoint submitted to AI app directories, which review its tool
+descriptions. A change to [src/directory-text.ts](src/directory-text.ts) or to a tool
+there needs a note in the pull request so the listing can be updated.
+
+## License
+
+[MIT](LICENSE) © Mantequilla Soft.
