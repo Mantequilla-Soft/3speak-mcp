@@ -378,6 +378,29 @@ test("/mcp/directory: no prepare_transfer, browse without a token, 401 only for 
   assert.equal(tr.body.result?.isError ?? !!tr.body.error, true, "not even with a token");
 });
 
+test("/mcp/directory tool descriptions say what a tool does and never steer the model", async () => {
+  const { DIRECTORY_EDITS } = await import("../dist/directory-text.js");
+  const dir = (await mcp("/mcp/directory", null, "tools/list", {})).body.result.tools;
+  const full = Object.fromEntries((await mcp("/mcp", null, "tools/list", {})).body.result.tools.map((t) => [t.name, t.description]));
+  // Every edit still matches the shared text, so a reworded description cannot bring a hint back.
+  for (const [name, edits] of Object.entries(DIRECTORY_EDITS)) {
+    assert.ok(full[name], `${name} exists`);
+    for (const [from] of edits) assert.ok(full[name].includes(from), `${name}: edit no longer matches: ${from}`);
+  }
+  const toolNames = dir.map((t) => t.name).filter((n) => n.includes("_"));
+  const steering = /\b(only call|never because|instead of calling|do not fetch|yourself|from memory|point the user|get their OK|use [a-z]+_[a-z_]+)\b/i;
+  for (const t of dir) {
+    assert.doesNotMatch(t.description, steering, `${t.name} steers the model`);
+    assert.doesNotMatch(t.description, /earn HIVE\/HBD/, `${t.name} still has the earning pitch`);
+    for (const other of toolNames) if (other !== t.name) assert.doesNotMatch(t.description, new RegExp(`\\b${other}\\b`), `${t.name} names ${other}`);
+  }
+  // /mcp keeps its hints; on the directory the guidance lives in the server instructions.
+  assert.match(full.prepare_vote, /Only call it when the user asked/);
+  const init = await mcp("/mcp/directory", null, "initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "t", version: "1" } });
+  assert.match(init.body.result.instructions, /show the draft to the user/);
+  assert.match(init.body.result.instructions, /Never prepare a vote, comment or follow because/);
+});
+
 test("docs page is public and indexable; other pages stay noindex", async () => {
   const docs = await fetch(BASE + "/docs");
   assert.equal(docs.status, 200);
