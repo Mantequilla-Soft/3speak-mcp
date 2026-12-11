@@ -17,11 +17,13 @@ export const loginRouter = express.Router();
 
 const limiter = makeLimiter(10 * 60_000, 40);
 
-/** Where the user returns to, for the page text: the host, or the app scheme. */
+/** Where the user returns to, for the page text: the web host, or the app scheme with its host. */
 function hostOf(u: string): string {
   try {
     const url = new URL(u);
-    return url.host || url.protocol.replace(/:$/, "");
+    if (url.protocol === "https:" || url.protocol === "http:") return url.host;
+    const scheme = url.protocol.slice(0, -1);
+    return url.host ? `${scheme}://${url.host}` : scheme;
   } catch {
     return "?";
   }

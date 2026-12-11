@@ -44,36 +44,62 @@ const ALLOWED = [
   "http://[::1]:8080/cb",
   "com.example.app:/oauth2redirect",
   "com.example.app://callback",
+  "cursor://anysphere.cursor-mcp/oauth/callback",
+  "vscode://vscode.github-authentication/did-authenticate",
+  "vscode-insiders://vscode.github-authentication/did-authenticate",
+  "windsurf://codeium.windsurf/oauth/callback",
+  "myapp:/cb",
+  "x-app+v2.beta:/cb",
 ];
 const REFUSED = [
   "javascript:alert(document.domain)",
   "JavaScript:alert(1)",
+  "JaVaScRiPt:alert(1)",
   " javascript:alert(1)",
+  "   javascript:alert(1)",
+  "\x01javascript:alert(1)",
+  "\x00javascript:alert(1)",
+  "\u00a0javascript:alert(1)",
+  "\ufeffjavascript:alert(1)",
+  "javascript:alert(1) ",
   "java\tscript:alert(1)",
+  "java\nscript:alert(1)",
+  "java\rscript:alert(1)",
+  "java\x01script:alert(1)",
   "javascript://example.com/%0aalert(1)",
+  " data:text/html,x",
+  "DATA:text/html,x",
+  "\tvbscript:msgbox(1)",
   "data:text/html,<script>alert(1)</script>",
   "vbscript:msgbox(1)",
   "file:///etc/passwd",
   "blob:https://mcp.3speak.tv/0b5c1b3e-1111-2222-3333-444444444444",
   "about:blank",
   "view-source:https://example.com/",
+  "filesystem:https://example.com/temporary/x",
+  "ws://localhost:1234/cb",
+  "wss://example.com/cb",
+  "ftp://example.com/cb",
+  "cursor://anysphere.cursor-mcp/oauth/callback#x",
+  "cursor://user:pw@anysphere.cursor-mcp/oauth/callback",
+  "https://example.com/c b",
   "http://example.com/cb",
   "http://localhost.example.com/cb",
   "http://127.0.0.1.nip.io/cb",
   "https://example.com/cb#frag",
   "https://example.com/cb#",
   "https://user:pw@example.com/cb",
-  "myapp:/cb",
-  "ftp://example.com/cb",
   "not a url",
   "",
   42,
   null,
 ];
 
-test("redirect URI rules: https, loopback http, reverse-domain app schemes only", () => {
+test("redirect URI rules: https, loopback http, app schemes outside the deny list", () => {
   for (const u of ALLOWED) assert.equal(redirectUriProblem(u), null, `should allow ${u}`);
   for (const u of REFUSED) assert.equal(isAllowedRedirectUri(u), false, `should refuse ${JSON.stringify(u)}`);
+  // whatever the parser would normalise away, the refusal does not depend on it
+  for (const u of [" javascript:alert(1)", "java\tscript:alert(1)", "\x01javascript:alert(1)"]) assert.match(redirectUriProblem(u), /spaces or control characters/, JSON.stringify(u));
 });
 
 test("metadata documents: refused redirect URIs are dropped, none left = rejected", () => {
@@ -90,7 +116,7 @@ test("metadata documents: refused redirect URIs are dropped, none left = rejecte
 const register = (body) => fetch(BASE + "/register", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ token_endpoint_auth_method: "none", ...body }) });
 
 test("registration refuses redirect URIs outside the rules", async () => {
-  for (const uri of ["javascript:alert(document.domain)//", "data:text/html,x", "http://evil.example.com/cb", "file:///etc/passwd", "blob:https://x.example/1", "https://ok.example.com/cb#f", "myapp:/cb"]) {
+  for (const uri of ["javascript:alert(document.domain)//", "data:text/html,x", "http://evil.example.com/cb", "file:///etc/passwd", "blob:https://x.example/1", "https://ok.example.com/cb#f", "wss://example.com/cb", "ftp://example.com/cb"]) {
     const r = await register({ client_name: "Bad", redirect_uris: ["https://ok.example.com/cb", uri] });
     assert.equal(r.status, 400, `register should refuse ${uri}`);
     // The SDK's own schema already refuses javascript: and data: (invalid_client_metadata);
@@ -100,6 +126,8 @@ test("registration refuses redirect URIs outside the rules", async () => {
   }
   const ok = await register({ client_name: "Good", redirect_uris: ["https://ok.example.com/cb", "http://127.0.0.1:5555/cb", "com.example.app:/cb"] });
   assert.equal(ok.status, 201);
+  const editors = await register({ client_name: "Editor", redirect_uris: ["cursor://anysphere.cursor-mcp/oauth/callback", "vscode://vscode.github-authentication/did-authenticate"] });
+  assert.equal(editors.status, 201, "editor app schemes are accepted");
 });
 
 const verifier = randomBytes(32).toString("base64url");
@@ -173,6 +201,17 @@ test("login page escapes the client name and shows only the return host", async 
   const appReq = await authorizeRaw((await app.json()).client_id, "com.example.app:/cb");
   const appHtml = await (await fetch(BASE + appReq.headers.get("location"))).text();
   assert.match(appHtml, /You will return to <b>com\.example\.app<\/b>/);
+
+  const cursor = await register({ client_name: "Cursor", redirect_uris: ["cursor://anysphere.cursor-mcp/oauth/callback"] });
+  const cursorReq = await authorizeRaw((await cursor.json()).client_id, "cursor://anysphere.cursor-mcp/oauth/callback");
+  assert.equal(cursorReq.status, 302);
+  const cursorHtml = await (await fetch(BASE + cursorReq.headers.get("location"))).text();
+  assert.match(cursorHtml, /You will return to <b>cursor:\/\/anysphere\.cursor-mcp<\/b>/);
+  // an app scheme is always named, so its host cannot pass for a website
+  const lookalike = await register({ client_name: "Lookalike", redirect_uris: ["someapp://claude.ai/cb"] });
+  const lookReq = await authorizeRaw((await lookalike.json()).client_id, "someapp://claude.ai/cb");
+  const lookHtml = await (await fetch(BASE + lookReq.headers.get("location"))).text();
+  assert.match(lookHtml, /You will return to <b>someapp:\/\/claude\.ai<\/b>/);
 });
 
 test("an allowed client gets its code at its address, also with a long state", async () => {

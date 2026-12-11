@@ -325,9 +325,10 @@ live data changes.
 - **Client ID metadata fetches are guarded against SSRF**: https only, public addresses
   only, small bodies, short timeout, no redirects.
 - **OAuth clients can only return to real addresses**: `https`, `http` on localhost /
-  127.0.0.1 / [::1], or a reverse-domain app scheme (`com.example.app:/cb`), with no
-  fragment. Checked at registration, in client ID metadata documents and again at
-  `/authorize` and before the browser is sent back.
+  127.0.0.1 / [::1], or an app scheme such as `cursor://` or `vscode://`. Schemes a
+  browser runs or that read local content are refused, as are fragments, credentials,
+  spaces and control characters. Checked at registration, in client ID metadata
+  documents and again at `/authorize` and before the browser is sent back.
 - **Run it behind a reverse proxy on the same host.** `X-Forwarded-For` is trusted only
   from loopback. Rate limits key on Cloudflare's `CF-Connecting-IP` header when present;
   without Cloudflare in front, have your proxy drop that header so clients cannot choose
