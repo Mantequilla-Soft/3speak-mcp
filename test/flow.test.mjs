@@ -51,9 +51,9 @@ async function mcp(path, token, method, params) {
 const call = async (token, name, args = {}, path = "/mcp/login") => (await mcp(path, token, "tools/call", { name, arguments: args })).body.result;
 const text = (res) => res.content.map((c) => c.text).join("\n");
 
-async function authorize() {
+async function authorize(path = "/mcp/login") {
   const u = new URL(BASE + "/authorize");
-  Object.entries({ client_id: clientId, redirect_uri: REDIRECT, response_type: "code", code_challenge: challenge, code_challenge_method: "S256", state: "xyz", resource: BASE + "/mcp/login" }).forEach(([k, v]) => u.searchParams.set(k, v));
+  Object.entries({ client_id: clientId, redirect_uri: REDIRECT, response_type: "code", code_challenge: challenge, code_challenge_method: "S256", state: "xyz", resource: BASE + path }).forEach(([k, v]) => u.searchParams.set(k, v));
   const r = await fetch(u, { redirect: "manual" });
   assert.equal(r.status, 302);
   const loc = r.headers.get("location");
@@ -61,8 +61,8 @@ async function authorize() {
   return new URL(BASE + loc).searchParams.get("req");
 }
 
-async function loginAs(user) {
-  const req = await authorize();
+async function loginAs(user, path) {
+  const req = await authorize(path);
   const { completeAuthRequest } = await import("../dist/auth/provider.js");
   const code = new URL(completeAuthRequest(req, user)).searchParams.get("code");
   const r = await fetch(BASE + "/token", { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded" }, body: new URLSearchParams({ grant_type: "authorization_code", code, code_verifier: verifier, client_id: clientId, redirect_uri: REDIRECT }) });
@@ -372,7 +372,7 @@ test("/mcp/directory: no prepare_transfer, browse without a token, 401 only for 
   assert.equal(transfer.status, 200);
   assert.equal(transfer.body.result?.isError ?? !!transfer.body.error, true, "prepare_transfer is not callable here");
 
-  const t = await loginAs(USER);
+  const t = await loginAs(USER, "/mcp/directory");
   const me = await call(t.access_token, "whoami", {}, "/mcp/directory");
   assert.match(text(me), /Signed in as @tibfox/);
   const tr = await mcp("/mcp/directory", t.access_token, "tools/call", { name: "prepare_transfer", arguments: { to: "tibfox", amount: "1.000", asset: "HBD" } });

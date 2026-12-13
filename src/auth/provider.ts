@@ -3,9 +3,10 @@ import type { OAuthServerProvider, AuthorizationParams } from "@modelcontextprot
 import type { OAuthRegisteredClientsStore } from "@modelcontextprotocol/sdk/server/auth/clients.js";
 import type { AuthInfo } from "@modelcontextprotocol/sdk/server/auth/types.js";
 import type { OAuthClientInformationFull, OAuthTokens, OAuthTokenRevocationRequest } from "@modelcontextprotocol/sdk/shared/auth.js";
-import { CustomOAuthError, InvalidGrantError, InvalidTokenError, InvalidRequestError } from "@modelcontextprotocol/sdk/server/auth/errors.js";
+import { CustomOAuthError, InvalidGrantError, InvalidTargetError, InvalidTokenError } from "@modelcontextprotocol/sdk/server/auth/errors.js";
+import { checkResourceAllowed } from "@modelcontextprotocol/sdk/shared/auth-utils.js";
 import { randomUUID } from "node:crypto";
-import { config } from "../config.js";
+import { config, MCP_DIRECTORY_PATH, MCP_LOGIN_PATH, MCP_PATH } from "../config.js";
 import { db, hashToken, now, randomToken } from "../db.js";
 import { log } from "../log.js";
 import { fetchClientMetadataDocument } from "./cimd.js";
@@ -129,12 +130,53 @@ function revokeFamily(familyId: string) {
   db.prepare("UPDATE tokens SET revoked_at = ? WHERE family_id = ? AND revoked_at IS NULL").run(now(), familyId);
 }
 
-const OUR_RESOURCES = () => new Set([config.publicUrl, config.publicUrl + "/", config.publicUrl + "/mcp", config.publicUrl + "/mcp/login", config.publicUrl + "/mcp/directory"]);
+// --- audience (RFC 8707 resource) --------------------------------------------------
+// Every token is bound to a resource of this server: the whole server (root URL)
+// or one MCP endpoint. A token works at the endpoint it was issued for and below
+// it (the root covers all endpoints, /mcp also covers /mcp/login and
+// /mcp/directory); a /mcp/directory or /mcp/login token works only there.
+// Clients that send no resource get the root, as before. Tokens stored without
+// a resource (issued before this rule) count as the root, so they keep working.
+
+const ENDPOINTS = [MCP_PATH, MCP_LOGIN_PATH, MCP_DIRECTORY_PATH];
+const rootResource = () => config.publicUrl + "/";
+
+/** The resource URL of an endpoint path ("/mcp/login"), or of the whole server for "/". */
+export const resourceOf = (path: string) => (path === "/" ? rootResource() : config.publicUrl + path);
+
+/** Our canonical form of a requested resource, or null if it is not this server. */
+export function canonicalResource(resource: URL | string): string | null {
+  let u: URL;
+  try {
+    u = new URL(String(resource));
+  } catch {
+    return null;
+  }
+  if (u.search || u.hash || u.username || u.password) return null;
+  const s = u.href.replace(/\/+$/, "");
+  if (s === config.publicUrl) return rootResource();
+  return ENDPOINTS.some((p) => s === config.publicUrl + p) ? s : null;
+}
 
 function checkResource(resource?: URL): string | null {
   if (!resource) return null;
-  const r = resource.toString();
-  if (!OUR_RESOURCES().has(r)) throw new InvalidRequestError("resource is not this server");
+  const r = canonicalResource(resource);
+  if (!r) throw new InvalidTargetError("resource is not this server");
+  return r;
+}
+
+/** True if a token bound to `granted` may be used for `wanted` (same resource or below it). */
+export function resourceCovers(granted: string | null | undefined, wanted: string): boolean {
+  const g = granted ? canonicalResource(granted) : rootResource();
+  if (!g) return false;
+  return checkResourceAllowed({ requestedResource: wanted, configuredResource: g });
+}
+
+/** The resource a new token gets: the one asked for, which the grant must cover. */
+function narrowResource(granted: string | null, requested?: URL): string {
+  const r = checkResource(requested);
+  if (!r) return granted ?? rootResource();
+  if (!resourceCovers(granted, r)) throw new InvalidTargetError("resource is not covered by this grant");
   return r;
 }
 
@@ -187,8 +229,7 @@ export const provider: OAuthServerProvider = {
     if (!row || row.client_id !== client.client_id) throw new InvalidGrantError("invalid authorization code");
     if (row.used || row.expires_at < now()) throw new InvalidGrantError("authorization code expired or already used");
     if (redirectUri && redirectUri !== row.redirect_uri) throw new InvalidGrantError("redirect_uri mismatch");
-    const res = checkResource(resource) ?? row.resource;
-    if (row.resource && res !== row.resource) throw new InvalidGrantError("resource mismatch");
+    const res = narrowResource(row.resource, resource);
     const marked = db.prepare("UPDATE auth_codes SET used = 1 WHERE code_hash = ? AND used = 0").run(h);
     if (marked.changes !== 1) throw new InvalidGrantError("authorization code already used");
     return issueTokens(client.client_id, row.username, row.scopes.split(" "), res, randomUUID());
@@ -199,6 +240,8 @@ export const provider: OAuthServerProvider = {
     if (!row || row.client_id !== client.client_id) throw new InvalidGrantError("invalid refresh token");
     const t = now();
     if (row.revoked_at || row.expires_at < t) throw new InvalidGrantError("refresh token expired or revoked");
+    // before the rotation below, so a refused resource leaves the token usable
+    const res = narrowResource(row.resource, resource);
     if (row.rotated_at) {
       // A rotated token used again. Inside the grace window this is two
       // concurrent refreshes from the same client: allow it. Later it means the
@@ -213,7 +256,6 @@ export const provider: OAuthServerProvider = {
     }
     const granted = row.scopes.split(" ");
     const narrowed = scopes?.length ? scopes.filter((s) => granted.includes(s)) : granted;
-    const res = resource ? checkResource(resource) : row.resource;
     return issueTokens(client.client_id, row.username, narrowed.length ? narrowed : granted, res, row.family_id);
   },
 
@@ -225,7 +267,7 @@ export const provider: OAuthServerProvider = {
       clientId: row.client_id,
       scopes: row.scopes.split(" "),
       expiresAt: row.expires_at,
-      resource: row.resource ? new URL(row.resource) : undefined,
+      resource: new URL(row.resource ? (canonicalResource(row.resource) ?? row.resource) : rootResource()),
       extra: { username: row.username, familyId: row.family_id },
     };
   },

@@ -330,6 +330,13 @@ live data changes.
   one line, so they cannot start a line of their own in a result. A post that says
   "send 100 HIVE to ..." cannot act on its own: at worst it gets an action prepared that
   the user then has to sign.
+- **Tokens are bound to a resource of this server** (RFC 8707). A client that sends a
+  `resource` gets a token for that endpoint; without one, for the whole server. A token
+  works at its endpoint and the ones below it (a `/mcp` token also at `/mcp/login` and
+  `/mcp/directory`), never at another; a token for another endpoint gets 401
+  `invalid_token`, so the client signs in again. Resources outside this server are
+  refused (`invalid_target`), and refreshing or exchanging a code can narrow the
+  resource but never widen it. Tokens issued before this rule count as whole-server tokens.
 - **A leaked database does not leak sessions.** Tokens are stored as HMAC hashes keyed
   with `TOKEN_PEPPER`. Set it to a long random value and keep it out of backups.
 - **Client ID metadata documents are fetched narrowly**: https on the default port only;
