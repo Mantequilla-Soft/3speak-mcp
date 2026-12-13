@@ -2,6 +2,7 @@
 // with the posting key, via Hive Keychain or HiveAuth (QR / phone).
 import HAS from "hive-auth-wrapper";
 import QRCode from "qrcode";
+import { isAllowedRedirectUri } from "../src/auth/redirect.js";
 import { $, setStatus, waitForKeychain, postJson } from "./common.js";
 
 const box = $("login");
@@ -43,6 +44,8 @@ async function getChallenge(u: string): Promise<{ id: string; challenge: string;
 async function finish(id: string, signature: string) {
   setStatus("Checking the signature…");
   const r = await postJson<{ redirect: string }>("/oauth/verify", { id, signature });
+  // The server checks this too; never navigate to anything but a return address.
+  if (!isAllowedRedirectUri(r.redirect)) throw new Error("The app's return address is not allowed.");
   setStatus("Signed in. Returning to the app…", "ok");
   window.location.href = r.redirect;
 }

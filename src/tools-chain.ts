@@ -6,6 +6,7 @@ import { accountCommunities, communityActivity, communityPosts, communitySubscri
 import { accountsIn, accountWallet, buildFilter, chainStats, compactOp, groupOps, operationsInRange, perListedAccount, richList, sortOps, summarizeOps, type Granularity, type SmartFilter } from "./haf.js";
 import { normalizeAccountName } from "./hive.js";
 import { resolveRange, timeRangeSchema, type TimeRangeInput } from "./timerange.js";
+import { fence } from "./untrusted.js";
 
 // Read-only Hive statistics tools: accounts, wallets, activity, onboarding,
 // follows, communities, DHF, witnesses, rich lists, chain-wide operations and
@@ -256,8 +257,8 @@ export function registerChainTools(server: McpServer, h: Helpers) {
       const text = lines([
         `${c.title} (${c.name}) · ${n(c.subscribers)} subscribers · ${c.active_authors} active authors (7 days) · ${c.pending_posts} posts pending payout (${n(c.pending_payout_hbd)} HBD) · created ${date(c.created)} · lang ${c.lang}${c.is_nsfw ? " · NSFW" : ""}`,
         c.about ? `About: ${c.about}` : "",
-        c.description ? `Description:\n<<<\n${c.description}\n>>>` : "",
-        c.rules ? `Rules:\n<<<\n${c.rules}\n>>>` : "",
+        c.description ? fence("Description", c.description) : "",
+        c.rules ? fence("Rules", c.rules) : "",
         `Owner: ${c.owner.map((o) => "@" + o).join(", ")}`,
         `Admins: ${c.admins.map((a) => `@${a.account}${a.title ? ` (${a.title})` : ""}`).join(", ") || "none"}`,
         `Moderators: ${c.mods.map((a) => `@${a.account}${a.title ? ` (${a.title})` : ""}`).join(", ") || "none"}`,
