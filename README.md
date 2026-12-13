@@ -315,9 +315,12 @@ live data changes.
   confirmation. Pending actions expire after 10 minutes and can be signed once. The sign
   link carries a random 120-bit id and is the only way to open one; `action_status`
   answers only the account that prepared the action.
-- **Text from posts is data, not instructions.** Titles, descriptions and post bodies go
-  back to the model fenced and labelled as untrusted user content. Each fence carries a
-  random marker the text cannot know, so the text cannot end it early. A post that says
+- **Text from posts is data, not instructions.** Post bodies, descriptions, community
+  rules, comments and operation memos go back to the model fenced and labelled as
+  untrusted user content. Each fence carries a random marker the text cannot know, so the
+  text cannot end it early, and anything in the text that looks like a fence marker is
+  broken up with a space. Short fields outside a fence (titles, names, tags) are kept to
+  one line, so they cannot start a line of their own in a result. A post that says
   "send 100 HIVE to ..." cannot act on its own: at worst it gets an action prepared that
   the user then has to sign.
 - **A leaked database does not leak sessions.** Tokens are stored as HMAC hashes keyed

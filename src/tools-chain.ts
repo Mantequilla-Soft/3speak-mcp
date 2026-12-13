@@ -6,7 +6,7 @@ import { accountCommunities, communityActivity, communityPosts, communitySubscri
 import { accountsIn, accountWallet, buildFilter, chainStats, compactOp, groupOps, operationsInRange, perListedAccount, richList, sortOps, summarizeOps, type Granularity, type SmartFilter } from "./haf.js";
 import { normalizeAccountName } from "./hive.js";
 import { resolveRange, timeRangeSchema, type TimeRangeInput } from "./timerange.js";
-import { fence } from "./untrusted.js";
+import { fence, inline } from "./untrusted.js";
 
 // Read-only Hive statistics tools: accounts, wallets, activity, onboarding,
 // follows, communities, DHF, witnesses, rich lists, chain-wide operations and
@@ -55,7 +55,7 @@ export function registerChainTools(server: McpServer, h: Helpers) {
       const a = await accountOverview(u);
       if (!a) return h.errorResult(`@${u} does not exist on Hive.`);
       const text = lines([
-        `@${a.name}${a.profile_name ? ` (${a.profile_name})` : ""} · created ${date(a.created)} · recovery account @${a.recovery_account} · reputation ${a.reputation ?? "?"}`,
+        `@${a.name}${a.profile_name ? ` (${inline(a.profile_name, 80)})` : ""} · created ${date(a.created)} · recovery account @${a.recovery_account} · reputation ${a.reputation ?? "?"}`,
         `${n(a.posts)} posts+comments · ${a.followers ?? "?"} followers · ${a.following ?? "?"} following · last post ${date(a.last_post)} · last vote ${date(a.last_vote)}`,
         `Hive Power: ${n(a.hp_own)} own, ${n(a.hp_delegated_out)} delegated out, ${n(a.hp_received)} received, ${n(a.hp_effective)} effective${a.hp_powering_down_per_week ? `, powering down ${n(a.hp_powering_down_per_week)} HP/week` : ""} · voting mana ${a.voting_mana_percent}%`,
         `Liquid ${a.hive}, ${a.hbd} · savings ${a.savings_hive}, ${a.savings_hbd}`,
@@ -255,13 +255,13 @@ export function registerChainTools(server: McpServer, h: Helpers) {
       const c = name ? await getCommunity(name) : null;
       if (!c) return h.errorResult(`No Hive community found for "${args.community}".`);
       const text = lines([
-        `${c.title} (${c.name}) · ${n(c.subscribers)} subscribers · ${c.active_authors} active authors (7 days) · ${c.pending_posts} posts pending payout (${n(c.pending_payout_hbd)} HBD) · created ${date(c.created)} · lang ${c.lang}${c.is_nsfw ? " · NSFW" : ""}`,
-        c.about ? `About: ${c.about}` : "",
+        `${inline(c.title, 100)} (${c.name}) · ${n(c.subscribers)} subscribers · ${c.active_authors} active authors (7 days) · ${c.pending_posts} posts pending payout (${n(c.pending_payout_hbd)} HBD) · created ${date(c.created)} · lang ${c.lang}${c.is_nsfw ? " · NSFW" : ""}`,
+        c.about ? `About: ${inline(c.about)}` : "",
         c.description ? fence("Description", c.description) : "",
         c.rules ? fence("Rules", c.rules) : "",
         `Owner: ${c.owner.map((o) => "@" + o).join(", ")}`,
-        `Admins: ${c.admins.map((a) => `@${a.account}${a.title ? ` (${a.title})` : ""}`).join(", ") || "none"}`,
-        `Moderators: ${c.mods.map((a) => `@${a.account}${a.title ? ` (${a.title})` : ""}`).join(", ") || "none"}`,
+        `Admins: ${c.admins.map((a) => `@${a.account}${a.title ? ` (${inline(a.title, 60)})` : ""}`).join(", ") || "none"}`,
+        `Moderators: ${c.mods.map((a) => `@${a.account}${a.title ? ` (${inline(a.title, 60)})` : ""}`).join(", ") || "none"}`,
         `Members with a role: ${c.members} · muted: ${c.muted} · ${c.link}`,
         DATA_NOTE,
       ]);
@@ -289,7 +289,7 @@ export function registerChainTools(server: McpServer, h: Helpers) {
       const text = lines([
         `${args.sort ?? "trending"} posts in ${name}:`,
         ...posts.map(
-          (p, i) => `${i + 1}. ${p.pinned ? "[pinned] " : ""}"${p.title}" by @${p.author} · ${date(p.created)} · ${p.votes} votes · ${p.comments} comments · ${p.payout_hbd.toFixed(2)} HBD${p.payout_pending ? " pending" : ""}\n   ${p.url}`,
+          (p, i) => `${i + 1}. ${p.pinned ? "[pinned] " : ""}"${inline(p.title)}" by @${p.author} · ${date(p.created)} · ${p.votes} votes · ${p.comments} comments · ${p.payout_hbd.toFixed(2)} HBD${p.payout_pending ? " pending" : ""}\n   ${p.url}`,
         ),
         DATA_NOTE,
       ]);
@@ -315,7 +315,7 @@ export function registerChainTools(server: McpServer, h: Helpers) {
         `${name}, posts made ${a.range}${a.complete ? "" : " (PARTIAL: too many posts to read them all; narrow the range)"}:`,
         `${n(a.posts)} posts by ${n(a.unique_authors)} authors · ${n(a.comments)} comments · ${n(a.votes)} votes · ${n(a.payout_hbd)} HBD payout`,
         a.top_authors.length ? `Top authors: ${a.top_authors.slice(0, 10).map((x) => `@${x.account} (${x.posts} posts, ${x.payout_hbd} HBD)`).join(", ")}` : "",
-        a.top_posts.length ? `Top posts: ${a.top_posts.map((p) => `"${p.title}" by @${p.author} (${p.payout_hbd.toFixed(2)} HBD) ${p.url}`).join("; ")}` : "",
+        a.top_posts.length ? `Top posts: ${a.top_posts.map((p) => `"${inline(p.title)}" by @${p.author} (${p.payout_hbd.toFixed(2)} HBD) ${p.url}`).join("; ")}` : "",
         "Per-day series (posts, authors, payout) is in the structured result.",
         DATA_NOTE,
       ]);
@@ -341,7 +341,7 @@ export function registerChainTools(server: McpServer, h: Helpers) {
       const perDay: Record<string, number> = {};
       for (const s of subs) perDay[s.subscribed.slice(0, 10)] = (perDay[s.subscribed.slice(0, 10)] ?? 0) + 1;
       const text = lines([
-        `${c.title} (${name}): ${n(c.subscribers)} subscribers. ${subs.length} loaded${all ? " (all)" : " (alphabetical sample, so per-day counts are incomplete)"}, newest first:`,
+        `${inline(c.title, 100)} (${name}): ${n(c.subscribers)} subscribers. ${subs.length} loaded${all ? " (all)" : " (alphabetical sample, so per-day counts are incomplete)"}, newest first:`,
         subs.slice(0, 60).map((s) => `@${s.account}${s.role !== "guest" ? ` (${s.role})` : ""} ${date(s.subscribed)}`).join(", "),
         subs.length > 60 ? "(rest and per-day counts in the structured result)" : "",
       ]);
@@ -366,7 +366,7 @@ export function registerChainTools(server: McpServer, h: Helpers) {
       const list = await searchCommunities(args.query, args.sort ?? "rank", args.limit ?? 25);
       const text = lines([
         `Hive communities${args.query ? ` matching "${args.query}"` : ""} by ${args.sort ?? "rank"}:`,
-        ...list.map((c, i) => `${i + 1}. ${c.title} (${c.name}) · ${n(c.subscribers)} subscribers · ${c.active_authors} active authors · ${n(c.pending_payout_hbd)} HBD pending`),
+        ...list.map((c, i) => `${i + 1}. ${inline(c.title, 100)} (${c.name}) · ${n(c.subscribers)} subscribers · ${c.active_authors} active authors · ${n(c.pending_payout_hbd)} HBD pending`),
       ]);
       return { content: [{ type: "text", text }], structuredContent: { kind: "communities", communities: list } };
     }),
@@ -388,8 +388,8 @@ export function registerChainTools(server: McpServer, h: Helpers) {
       const staff = list.filter((c) => ["owner", "admin", "mod"].includes(c.role));
       const text = lines([
         `@${u} is subscribed to ${list.length} communities.`,
-        staff.length ? `Team roles: ${staff.map((c) => `${c.role} of ${c.title} (${c.name})`).join(", ")}` : "",
-        `All: ${list.map((c) => c.title).join(", ")}`,
+        staff.length ? `Team roles: ${staff.map((c) => `${c.role} of ${inline(c.title, 100)} (${c.name})`).join(", ")}` : "",
+        `All: ${list.map((c) => inline(c.title, 100)).join(", ")}`,
       ]);
       return { content: [{ type: "text", text }], structuredContent: { kind: "account_communities", account: u, communities: list } };
     }),
@@ -485,8 +485,8 @@ export function registerChainTools(server: McpServer, h: Helpers) {
               .map((m: any) => `@${m.account}: ${m.count} op${m.count === 1 ? "" : "s"} as ${m.roles.join("/") || "?"}${Object.entries(m).filter(([k]) => !["account", "count", "roles"].includes(k)).map(([k, v]) => `, ${n(v as number)} ${k}`).join("")}`)
               .join("\n")}${per.not_matched.length ? `\nNo matching operations: ${per.not_matched.map((a) => "@" + a).join(", ")}` : ""}`
           : "",
-        grouped ? `Grouped by ${grouped.field} (${grouped.groups} groups):\n${grouped.rows.slice(0, 25).map((g: any) => `${g.key}: ${g.count}${Object.entries(g).filter(([k]) => !["key", "count"].includes(k)).map(([k, v]) => `, ${n(v as number)} ${k}`).join("")}`).join("\n")}` : "",
-        shown.length ? `${args.sort === "largest" ? "Largest" : args.sort === "oldest" ? "Oldest" : "Newest"} ${shown.length}:\n${shown.map((o) => JSON.stringify(o)).join("\n")}` : "",
+        grouped ? `Grouped by ${grouped.field} (${grouped.groups} groups):\n${grouped.rows.slice(0, 25).map((g: any) => `${inline(g.key, 120)}: ${g.count}${Object.entries(g).filter(([k]) => !["key", "count"].includes(k)).map(([k, v]) => `, ${n(v as number)} ${k}`).join("")}`).join("\n")}` : "",
+        shown.length ? fence(`${args.sort === "largest" ? "Largest" : args.sort === "oldest" ? "Oldest" : "Newest"} ${shown.length} operations, one JSON object per line`, shown.map((o) => JSON.stringify(o)).join("\n")) : "",
       ]);
       return { content: [{ type: "text", text }], structuredContent: { kind: "operations", range: range.label, partial: r.truncated, timed_out: r.timed_out, covered_from: r.covered_from, filters, ...(per ? { per_account: per } : {}), ...(grouped ? { grouped } : {}), from_block: r.from_block, to_block: r.to_block, truncated: r.truncated, summary: s, operations: r.ops.slice(-2000).map(compactOp) } };
     }),
@@ -546,7 +546,7 @@ export function registerChainTools(server: McpServer, h: Helpers) {
         `DHF treasury: ${p.treasury_hbd} · return proposal at ${n(p.return_proposal_hp)} HP · funded proposals pay ${n(p.funded_daily_total_hbd)} HBD/day in total.`,
         ...p.proposals.map(
           (x) =>
-            `#${x.id} ${x.funded ? "FUNDED" : x.id === 0 ? "RETURN" : "unfunded"} · ${n(x.votes_hp)} HP · ${n(x.daily_pay_hbd)} HBD/day · "${x.subject}" by @${x.creator}${x.receiver !== x.creator ? ` to @${x.receiver}` : ""} · ${date(x.start)} to ${date(x.end)}`,
+            `#${x.id} ${x.funded ? "FUNDED" : x.id === 0 ? "RETURN" : "unfunded"} · ${n(x.votes_hp)} HP · ${n(x.daily_pay_hbd)} HBD/day · "${inline(x.subject, 200)}" by @${x.creator}${x.receiver !== x.creator ? ` to @${x.receiver}` : ""} · ${date(x.start)} to ${date(x.end)}`,
         ),
         DATA_NOTE,
       ]);

@@ -13,7 +13,7 @@ import { registerChainTools } from "./tools-chain.js";
 import { HELP_SCOPE, registerHelpTools } from "./tools-help.js";
 import { videoComments } from "./videocomments.js";
 import { UserError, resolveRange, timeRangeSchema } from "./timerange.js";
-import { fence } from "./untrusted.js";
+import { fence, inline } from "./untrusted.js";
 import { METRICS, WINDOWS, creatorPostStats, hours, rankings, rankingsFor, topics, windowStart, type CreatorPostStats, type Metric } from "./rankings.js";
 import {
   channelCounts,
@@ -68,7 +68,7 @@ function videoLine(v: Video, i: number): string {
     v.comments != null ? `${v.comments} comments` : null,
     rewardText(v),
   ].filter(Boolean);
-  return `${i + 1}. "${v.title}" · ${bits.join(" · ")}\n   ${v.url}`;
+  return `${i + 1}. "${inline(v.title)}" · ${bits.join(" · ")}\n   ${v.url}`;
 }
 
 /** Rewards are post value in HBD, split about 50/50 between author (minus beneficiaries) and curators. */
@@ -275,8 +275,8 @@ export function buildServer(opts: { loginUrl: boolean; directory?: boolean }): M
       const v = await videoDetails(ref.author, ref.permlink);
       if (!v) return errorResult(`No 3Speak video found at @${ref.author}/${ref.permlink}.`);
       const lines = [
-        `"${v.title}" by @${v.author}`,
-        [v.duration, v.date?.slice(0, 10), v.views != null ? `${v.views} views` : null, v.community ? `community: ${v.community}` : null, v.language ? `language: ${v.language}` : null]
+        `"${inline(v.title)}" by @${v.author}`,
+        [v.duration, v.date?.slice(0, 10), v.views != null ? `${v.views} views` : null, v.community ? `community: ${inline(v.community, 100)}` : null, v.language ? `language: ${inline(v.language, 20)}` : null]
           .filter(Boolean)
           .join(" · "),
         v.votes != null ? `Hive post: ${v.votes} votes, ${v.comments} comments` : "",
@@ -287,7 +287,7 @@ export function buildServer(opts: { loginUrl: boolean; directory?: boolean }): M
         v.top_voters?.length ? `Top voters: ${v.top_voters.map((x) => "@" + x).join(", ")}` : "",
         `Watch: ${v.url}`,
         `Channel: ${channelUrl(v.author)}`,
-        v.tags?.length ? `Tags: ${v.tags.join(", ")}` : "",
+        v.tags?.length ? `Tags: ${v.tags.map((t) => inline(t, 50)).join(", ")}` : "",
         v.description ? fence("Description", v.description) : "",
         UNTRUSTED,
       ].filter(Boolean);
@@ -355,11 +355,11 @@ export function buildServer(opts: { loginUrl: boolean; directory?: boolean }): M
       const p = await getPost(ref.author, ref.permlink);
       if (!p) return errorResult(`No Hive post found at @${ref.author}/${ref.permlink}.`);
       const text = [
-        `"${p.title}" by @${p.author} · ${p.created.slice(0, 10)}${p.app ? ` · posted with ${p.app}` : ""}${p.community ? ` · ${p.community}` : ""}`,
+        `"${inline(p.title)}" by @${p.author} · ${p.created.slice(0, 10)}${p.app ? ` · posted with ${inline(p.app, 60)}` : ""}${p.community ? ` · ${inline(p.community, 100)}` : ""}`,
         p.parent ? `Comment on ${p.parent}` : "",
         `${p.votes} votes · ${p.comments} comments · ${fmtPayout(p.payout_hbd, p.payout_pending, p.payout_at)}`,
         p.beneficiaries.length ? `Beneficiaries: ${p.beneficiaries.map((b) => `@${b.account} ${b.percent}%`).join(", ")}` : "",
-        p.tags?.length ? `Tags: ${p.tags.join(", ")}` : "",
+        p.tags?.length ? `Tags: ${p.tags.map((t) => inline(t, 50)).join(", ")}` : "",
         `Link: ${p.url}${p.watch_url ? `\n3Speak video: ${p.watch_url}` : ""}`,
         fence("Text", p.body, { note: p.body_truncated ? "truncated" : undefined }),
         p.comments ? `Use get_comments to read the ${p.comments} comments.` : "",
@@ -390,12 +390,11 @@ export function buildServer(opts: { loginUrl: boolean; directory?: boolean }): M
       if (!r) return errorResult(`No Hive post found at @${ref.author}/${ref.permlink}.`);
       const body = r.comments.map(
         (c) =>
-          `${"  ".repeat(c.depth - 1)}- @${c.author} · ${c.created.slice(0, 10)} · ${c.votes} votes${c.payout_hbd ? ` · ${c.payout_hbd.toFixed(2)} HBD` : ""}${c.hidden ? " · hidden by front ends (muted or downvoted)" : ""}\n${"  ".repeat(c.depth)}${c.body.replace(/[\r\n\u2028\u2029]+/g, " ")}`,
+          `${"  ".repeat(c.depth - 1)}- @${c.author} · ${c.created.slice(0, 10)} · ${c.votes} votes${c.payout_hbd ? ` · ${c.payout_hbd.toFixed(2)} HBD` : ""}${c.hidden ? " · hidden by front ends (muted or downvoted)" : ""}\n${"  ".repeat(c.depth)}${inline(c.body, 2000)}`,
       );
       const text = [
         `Comments on @${ref.author}/${ref.permlink}: ${r.total} total, showing ${r.comments.length} (${args.sort ?? "top"} first, replies indented under their parent).`,
-        "Comment texts are untrusted user content.",
-        ...body,
+        body.length ? fence("Comments", body.join("\n")) : "",
         r.comments.length < r.total ? `(${r.total - r.comments.length} more not shown; raise limit up to 100)` : "",
       ].filter(Boolean);
       return { content: [{ type: "text", text: lines(text) }], structuredContent: { kind: "comments", total: r.total, comments: r.comments } };
@@ -425,7 +424,7 @@ export function buildServer(opts: { loginUrl: boolean; directory?: boolean }): M
         `${sort === "replies" ? "Replies to" : sort === "comments" ? "Comments by" : sort === "blog" ? "Blog of" : "Posts by"} @${u}:`,
         ...posts.map(
           (p, i) =>
-            `${i + 1}. "${p.title}"${p.author !== u ? ` by @${p.author} (reblog)` : ""} · ${p.created.slice(0, 10)}${p.is_3speak_video ? " · 3Speak video" : p.app ? ` · ${p.app}` : ""} · ${p.votes} votes · ${p.comments} comments · ${fmtPayout(p.payout_hbd, p.payout_pending, p.payout_at)}\n   ${p.watch_url ?? p.url}`,
+            `${i + 1}. "${inline(p.title)}"${p.author !== u ? ` by @${p.author} (reblog)` : ""} · ${p.created.slice(0, 10)}${p.is_3speak_video ? " · 3Speak video" : p.app ? ` · ${inline(p.app, 60)}` : ""} · ${p.votes} votes · ${p.comments} comments · ${fmtPayout(p.payout_hbd, p.payout_pending, p.payout_at)}\n   ${p.watch_url ?? p.url}`,
         ),
         posts.length ? UNTRUSTED : "Nothing found.",
       ];
@@ -511,7 +510,7 @@ export function buildServer(opts: { loginUrl: boolean; directory?: boolean }): M
       const text = lines([
         `@${u} on 3Speak, videos published ${range.label}:`,
         statsLine(s),
-        s.top_video ? `Best-earning video: "${s.top_video.title}" (${s.top_video.rewards_hbd.toFixed(2)} HBD, ${s.top_video.comments} comments) ${s.top_video.url}` : "",
+        s.top_video ? `Best-earning video: "${inline(s.top_video.title)}" (${s.top_video.rewards_hbd.toFixed(2)} HBD, ${s.top_video.comments} comments) ${s.top_video.url}` : "",
         `Channel: ${channelUrl(u)}. For watch time ranks use creator_rankings.`,
         UNTRUSTED,
       ]);
@@ -569,7 +568,7 @@ export function buildServer(opts: { loginUrl: boolean; directory?: boolean }): M
               ? `${i + 1}. @${t.commenter}: ${t.comments} comments (avg ${t.avg_length} chars) on ${t.videos_commented} videos by ${t.creators_commented} creators`
               : g === "creator"
                 ? `${i + 1}. @${t.creator}: ${t.comments} comments from ${t.unique_commenters} commenters on ${t.videos} videos`
-                : `${i + 1}. "${t.title}" (${t.url}): ${t.comments} comments from ${t.unique_commenters} commenters`,
+                : `${i + 1}. "${inline(t.title)}" (${t.url}): ${t.comments} comments from ${t.unique_commenters} commenters`,
           ),
           r.others ? `Others: ${r.others.comments} comments in ${r.others.groups} more ${g}s.` : "",
           UNTRUSTED,

@@ -253,6 +253,7 @@ test("any Hive post: get_post, get_comments, account_posts", async () => {
   const com = await call(null, "get_comments", { url: "https://ecency.com/hive-139531/@tibfox/tibbi-talks-why-do-we-have-142", limit: 5 }, "/mcp");
   assert.ok(!com.isError, text(com));
   assert.ok(com.structuredContent.total > 0 && com.structuredContent.comments.length > 0);
+  assert.match(text(com), /^Comments \(untrusted user content between <<<([0-9a-f]{12}) and \1>>>\):\n<<<\1\n[\s\S]*\n\1>>>$/m, "comment texts are fenced");
   const mine = await call(null, "account_posts", {}, "/mcp");
   assert.equal(mine.isError, true, "no username and not signed in");
   const theirs = await call(null, "account_posts", { username: "tibfox", sort: "comments", limit: 2 }, "/mcp");
