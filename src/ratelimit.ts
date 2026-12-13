@@ -1,12 +1,36 @@
 import type { Request } from "express";
 import { ipKeyGenerator, rateLimit } from "express-rate-limit";
+import { isIP } from "node:net";
 import { config } from "./config.js";
+import { inIpList, ipList } from "./iplist.js";
+import { log } from "./log.js";
 
-// Behind Cloudflare -> nginx, req.ip is a Cloudflare edge address. Key on the
-// visitor address Cloudflare reports instead, so limits are per visitor.
+// The client address all limits key on. req.ip is the address that connected to
+// our reverse proxy: Express believes X-Forwarded-For only from TRUST_PROXY
+// (loopback by default, nginx on the same box). Behind Cloudflare that address
+// is a Cloudflare edge; then the visitor address Cloudflare reports in
+// CF-Connecting-IP is used, but only when the edge address is in CLOUDFLARE_IPS.
+// Anyone else can send that header with any value.
+
+const cloudflare = config.cloudflareIps.length ? ipList(config.cloudflareIps) : null;
+let warned = false;
+
 export function clientIp(req: Request): string {
+  const peer = req.ip || req.socket?.remoteAddress || "unknown";
   const cf = req.headers["cf-connecting-ip"];
-  return (typeof cf === "string" && cf) || req.ip || "unknown";
+  if (typeof cf !== "string" || !cf) return peer;
+  if (cloudflare && inIpList(cloudflare, peer)) {
+    const visitor = cf.trim();
+    if (isIP(visitor)) return visitor;
+  } else if (!warned) {
+    warned = true;
+    log.warn(
+      cloudflare
+        ? "CF-Connecting-IP ignored: the request did not come from an address in CLOUDFLARE_IPS (the list may be out of date, or the origin was reached directly)"
+        : "CF-Connecting-IP ignored: CLOUDFLARE_IPS is not set, so limits key on the proxy-reported address",
+    );
+  }
+  return peer;
 }
 
 export function limiter(windowMs: number, limit: number) {

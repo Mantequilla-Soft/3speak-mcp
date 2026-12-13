@@ -1,6 +1,8 @@
-// Tool call limits per signed-in account and per client address, and the
-// smaller limits for heavy tools. Starts its own server on a temp DB with low
-// limits; needs no network (the tools called fail fast on their input).
+// Tool call limits per signed-in account and per client address, the smaller
+// limits for heavy tools, and which client address the limits key on (trusted
+// proxies, CF-Connecting-IP only from Cloudflare). Starts its own server on a
+// temp DB with low limits; needs no network (the tools called fail fast on
+// their input).
 import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
@@ -23,7 +25,10 @@ const env = {
   TOOL_RATE_IP: "5",
   TOOL_RATE_HEAVY_ACCOUNT: "1",
   TOOL_RATE_HEAVY_IP: "2",
+  // documentation and benchmark ranges stand in for Cloudflare's
+  CLOUDFLARE_IPS: "198.18.0.0/15, 2001:db8:cf::/48",
 };
+delete env.TRUST_PROXY;
 Object.assign(process.env, env);
 let proc;
 
@@ -42,7 +47,9 @@ after(() => {
   rmSync(dir, { recursive: true, force: true });
 });
 
-const { TokenBuckets, checkToolCall, toolLimitedText } = await import("../dist/ratelimit.js");
+const { TokenBuckets, checkToolCall, clientIp, toolLimitedText } = await import("../dist/ratelimit.js");
+const { parseTrustProxy } = await import("../dist/config.js");
+const { inIpList, ipList } = await import("../dist/iplist.js");
 
 test("token buckets: burst, refill, all or nothing, no limit at 0, bounded size", () => {
   const b = new TokenBuckets(60_000, 3);
@@ -102,9 +109,35 @@ test("checkToolCall: account and address buckets, heavy tools count twice", () =
   assert.equal(v6("2001:db8:1:100::3").scope, "address");
 });
 
+test("ip lists: addresses and ranges, IPv4-mapped IPv6, bad entries refused", () => {
+  const l = ipList(["198.18.0.0/15", " 2001:db8:cf::/48 ", "192.0.2.7", ""]);
+  for (const ip of ["198.18.0.1", "198.19.255.255", "::ffff:198.18.3.4", "2001:db8:cf::1", "2001:db8:cf:ffff::1", "192.0.2.7"]) assert.ok(inIpList(l, ip), ip);
+  for (const ip of ["198.20.0.1", "192.0.2.8", "2001:db8:ce::1", "127.0.0.1", "not-an-ip", ""]) assert.ok(!inIpList(l, ip), ip);
+  for (const bad of ["198.18.0.0/33", "2001:db8::/129", "example.com", "1.2.3.4/8/1", "1.2.3/24", "10.0.0.0/x"]) assert.throws(() => ipList([bad]), /not an IP address/, bad);
+});
+
+test("TRUST_PROXY: loopback by default, never everyone", () => {
+  assert.equal(parseTrustProxy(undefined), "loopback");
+  assert.equal(parseTrustProxy("loopback, 10.0.0.0/8"), "loopback, 10.0.0.0/8");
+  assert.equal(parseTrustProxy("1"), 1);
+  for (const off of ["", "false", "none"]) assert.equal(parseTrustProxy(off), false);
+  for (const all of ["true", "*"]) assert.throws(() => parseTrustProxy(all), /any client/);
+});
+
+test("clientIp: CF-Connecting-IP only from a Cloudflare address", () => {
+  const req = (ip, cf) => ({ ip, socket: { remoteAddress: "127.0.0.1" }, headers: cf === undefined ? {} : { "cf-connecting-ip": cf } });
+  assert.equal(clientIp(req("198.18.0.9", "203.0.113.5")), "203.0.113.5", "from a Cloudflare edge");
+  assert.equal(clientIp(req("::ffff:198.18.0.9", "2001:db8::5")), "2001:db8::5");
+  assert.equal(clientIp(req("2001:db8:cf::9", " 203.0.113.6 ")), "203.0.113.6");
+  assert.equal(clientIp(req("192.0.2.1", "203.0.113.5")), "192.0.2.1", "anyone else: the header is ignored");
+  assert.equal(clientIp(req("198.18.0.9", "not an ip")), "198.18.0.9", "junk in the header is ignored");
+  assert.equal(clientIp(req("192.0.2.1")), "192.0.2.1");
+  assert.equal(clientIp(req(undefined)), "127.0.0.1", "no req.ip: the socket address");
+});
+
 // ---- through the server ----
 
-async function mcp(path, { token, ip } = {}, method, params) {
+async function mcp(path, { token, ip, cf } = {}, method, params) {
   const r = await fetch(BASE + path, {
     method: "POST",
     headers: {
@@ -112,6 +145,7 @@ async function mcp(path, { token, ip } = {}, method, params) {
       accept: "application/json, text/event-stream",
       ...(token ? { authorization: `Bearer ${token}` } : {}),
       ...(ip ? { "x-forwarded-for": ip } : {}),
+      ...(cf ? { "cf-connecting-ip": cf } : {}),
     },
     body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }),
   });
@@ -175,4 +209,21 @@ test("server: heavy tools have their own, smaller limits", async () => {
   const who = { token, ip: "198.51.100.4" };
   assert.doesNotMatch(text(await heavy(who)), /Rate limit/);
   assert.match(text(await heavy(who)), /^Rate limit reached: this Hive account may make 1 call of the heavier/);
+});
+
+test("server: a client that is not Cloudflare cannot pick its rate-limit key", async () => {
+  // nginx (loopback, trusted) reports the peer 192.0.2.10 in X-Forwarded-For;
+  // the peer sends a new CF-Connecting-IP each time: all share one bucket.
+  for (let i = 0; i < 5; i++) assert.doesNotMatch(text(await cheap({ ip: "192.0.2.10", cf: `203.0.113.${i + 1}` })), /Rate limit/, `call ${i}`);
+  assert.match(text(await cheap({ ip: "192.0.2.10", cf: "203.0.113.99" })), /^Rate limit reached: this connection/);
+  // a forged X-Forwarded-For chain does not help either: the rightmost
+  // untrusted hop (what nginx saw) counts
+  assert.match(text(await cheap({ ip: "203.0.113.100, 192.0.2.10" })), /^Rate limit reached: this connection/);
+});
+
+test("server: behind a Cloudflare edge, each visitor has its own bucket", async () => {
+  for (let i = 0; i < 7; i++) assert.doesNotMatch(text(await cheap({ ip: "198.18.0.1", cf: `203.0.113.${100 + i}` })), /Rate limit/, `visitor ${i}`);
+  // one visitor through several edges is still one visitor
+  for (let i = 0; i < 5; i++) assert.doesNotMatch(text(await cheap({ ip: `198.18.0.${10 + i}`, cf: "203.0.113.200" })), /Rate limit/);
+  assert.match(text(await cheap({ ip: "198.18.0.20", cf: "203.0.113.200" })), /^Rate limit reached: this connection/);
 });

@@ -212,6 +212,8 @@ All settings come from the environment (`.env` locally, `EnvironmentFile` under 
 |---|---|---|
 | `PUBLIC_URL` | `http://localhost:4100` | Public base URL, used in OAuth metadata and in sign links |
 | `HOST` / `PORT` | `127.0.0.1` / `4100` | Listen address |
+| `TRUST_PROXY` | `loopback` | Reverse proxies whose `X-Forwarded-For` is believed: addresses, CIDR ranges or `loopback` / `linklocal` / `uniquelocal`, comma separated; a number = that many hops; `false` = none. `true` is refused |
+| `CLOUDFLARE_IPS` | empty | Cloudflare's edge ranges, comma separated ([list](https://www.cloudflare.com/ips/)). `CF-Connecting-IP` is used as the client address only for requests that came from one of them; empty = the header is ignored |
 | `DB_PATH` | `./data/mcp.sqlite` | SQLite database: OAuth clients, token hashes, challenges, pending actions |
 | `TOKEN_PEPPER` | none | HMAC key for token hashes. Required (32+ characters) when `NODE_ENV=production` |
 | `CHECKER_URL` | `https://checker.3speak.tv` | 3Speak API for videos, feeds and rankings |
@@ -336,10 +338,12 @@ live data changes.
   browser runs or that read local content are refused, as are fragments, credentials,
   spaces and control characters. Checked at registration, in client ID metadata
   documents and again at `/authorize` and before the browser is sent back.
-- **Run it behind a reverse proxy on the same host.** `X-Forwarded-For` is trusted only
-  from loopback. Rate limits key on Cloudflare's `CF-Connecting-IP` header when present;
-  without Cloudflare in front, have your proxy drop that header so clients cannot choose
-  their own rate-limit key.
+- **Run it behind a reverse proxy on the same host.** `X-Forwarded-For` is believed only
+  from `TRUST_PROXY` (loopback by default). Behind Cloudflare, rate limits key on the
+  visitor address in `CF-Connecting-IP`, but only for requests that came from an address
+  in `CLOUDFLARE_IPS`; from anyone else the header is ignored, so clients cannot choose
+  their own rate-limit key. Without `CLOUDFLARE_IPS` (or nginx `real_ip` set to
+  Cloudflare's ranges) all visitors behind one Cloudflare edge share its limits.
 - **Tool calls are rate limited** per signed-in Hive account and per client address,
   with smaller limits for the heavier statistics and history tools (see
   [configuration](#configuration)). A call over the limit gets a tool error that says

@@ -18,8 +18,9 @@ import { buildServer, SIGNED_IN_TOOLS } from "./tools.js";
 const here = dirname(fileURLToPath(import.meta.url));
 const app = express();
 app.disable("x-powered-by");
-// nginx on the same box sets X-Forwarded-For
-app.set("trust proxy", "loopback");
+// X-Forwarded-For is believed only from these proxies (nginx on the same box by
+// default); see clientIp() in ratelimit.ts for CF-Connecting-IP.
+app.set("trust proxy", config.trustProxy);
 
 const issuerUrl = new URL(config.publicUrl + "/");
 const resourceUrl = (path: string) => config.publicUrl + path;

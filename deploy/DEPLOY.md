@@ -30,6 +30,26 @@ sudo certbot renew --dry-run
 curl -s https://mcp.3speak.tv/health
 ```
 
+## 2b. Client addresses behind Cloudflare
+
+Rate limits key on the client address. Behind Cloudflare, nginx sees a Cloudflare
+edge address, and the visitor address is in the `CF-Connecting-IP` header, which the
+server believes only from Cloudflare's own ranges. Do one of these:
+
+- set `CLOUDFLARE_IPS` in `/srv/3speak-mcp/.env` to Cloudflare's ranges, comma separated,
+  and restart the service:
+
+  ```bash
+  { curl -fsS https://www.cloudflare.com/ips-v4; echo; curl -fsS https://www.cloudflare.com/ips-v6; } | grep . | paste -sd, -
+  ```
+
+- or let nginx do it (`real_ip` module: `set_real_ip_from` for each Cloudflare range and
+  `real_ip_header CF-Connecting-IP;` in the vhost); then leave `CLOUDFLARE_IPS` empty.
+
+Without either, all visitors behind one Cloudflare edge share its limits, and the log
+shows `CF-Connecting-IP ignored` once after each start. Cloudflare changes its list
+rarely; check it now and then. `TRUST_PROXY` stays `loopback` (nginx on the same box).
+
 ## 3. HiveSigner login
 
 Enabled (`HIVESIGNER_APP=threespeak`). It works because `threespeak`'s HiveSigner
