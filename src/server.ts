@@ -11,7 +11,7 @@ import { log } from "./log.js";
 import { loginRouter } from "./auth/login.js";
 import { provider, SCOPES } from "./auth/provider.js";
 import { esc, page, pageCsp } from "./pages.js";
-import { rateLimitKey } from "./ratelimit.js";
+import { clientIp, rateLimitKey } from "./ratelimit.js";
 import { signRouter } from "./sign.js";
 import { buildServer, SIGNED_IN_TOOLS } from "./tools.js";
 
@@ -151,7 +151,7 @@ function mcpHandler(opts: { loginUrl: boolean; directory?: boolean }) {
       res.setHeader("Allow", "POST");
       return void res.status(405).json({ jsonrpc: "2.0", error: { code: -32000, message: "Method not allowed" }, id: null });
     }
-    const server = buildServer(opts);
+    const server = buildServer({ ...opts, clientIp: clientIp(req) });
     const transport = new StreamableHTTPServerTransport({
       sessionIdGenerator: undefined,
       enableJsonResponse: true,

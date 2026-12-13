@@ -222,6 +222,9 @@ All settings come from the environment (`.env` locally, `EnvironmentFile` under 
 | `KNOWLEDGE_PATH` | `./data/knowledge.json` | Help knowledge base |
 | `TRANSFER_CAP_HIVE` / `TRANSFER_CAP_HBD` | `1000` / `100` | Largest single prepared transfer |
 | `ACTIONS_PER_HOUR` | `10` | Prepared actions per account per hour |
+| `TOOL_RATE_WINDOW_SECONDS` | `60` | Window of the tool call limits below |
+| `TOOL_RATE_ACCOUNT` / `TOOL_RATE_IP` | `60` / `300` | Tool calls per window per signed-in Hive account / per client address (`0` = no limit) |
+| `TOOL_RATE_HEAVY_ACCOUNT` / `TOOL_RATE_HEAVY_IP` | `15` / `60` | Calls per window of the heavier tools (wide scans, account histories), counted on top of the limits above |
 | `ACCESS_TOKEN_TTL` / `REFRESH_TOKEN_TTL` | `3600` / `2592000` | Token lifetimes in seconds |
 | `REFRESH_GRACE_SECONDS` | `60` | How long a rotated refresh token still works |
 | `CACHE_TTL_MS` | `60000` | Cache lifetime for upstream reads |
@@ -302,6 +305,7 @@ live data changes.
 ├── deploy/                  # systemd units, nginx vhost, install/update/sync scripts, DEPLOY.md
 ├── test/flow.test.mjs       # end-to-end suite
 ├── test/security.test.mjs   # redirect URI rules and untrusted-text fences (no network)
+├── test/ratelimit.test.mjs  # tool call limits (no network)
 └── .env.example             # configuration template
 ```
 
@@ -336,6 +340,11 @@ live data changes.
   from loopback. Rate limits key on Cloudflare's `CF-Connecting-IP` header when present;
   without Cloudflare in front, have your proxy drop that header so clients cannot choose
   their own rate-limit key.
+- **Tool calls are rate limited** per signed-in Hive account and per client address,
+  with smaller limits for the heavier statistics and history tools (see
+  [configuration](#configuration)). A call over the limit gets a tool error that says
+  when to try again. AI apps that call from their own servers share a few addresses
+  among all their users, so the address limits are set well above the account limits.
 - **Logs hold no secrets.** One JSON line per event with tool, account, latency and
   errors; never tokens, signatures or request bodies.
 

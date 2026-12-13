@@ -56,6 +56,19 @@ export const config = {
 
   httpTimeoutMs: 8000,
   cacheTtlMs: num("CACHE_TTL_MS", 60_000),
+
+  // Tool calls allowed per window, per signed-in Hive account and per client
+  // address (0 = no limit). Heavy tools (wide scans, account histories) also
+  // count against the smaller heavy limits. AI apps that call from their own
+  // servers share a few addresses among all their users: keep the address
+  // limits well above the account limits.
+  toolRate: {
+    windowSeconds: num("TOOL_RATE_WINDOW_SECONDS", 60),
+    account: num("TOOL_RATE_ACCOUNT", 60),
+    ip: num("TOOL_RATE_IP", 300),
+    heavyAccount: num("TOOL_RATE_HEAVY_ACCOUNT", 15),
+    heavyIp: num("TOOL_RATE_HEAVY_IP", 60),
+  },
 };
 
 export const isProd = process.env.NODE_ENV === "production";

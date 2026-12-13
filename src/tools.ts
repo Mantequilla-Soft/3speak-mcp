@@ -8,6 +8,7 @@ import { config, MCP_DIRECTORY_PATH, MCP_LOGIN_PATH, MCP_PATH } from "./config.j
 import { directoryDescription } from "./directory-text.js";
 import { getAccount, normalizeAccountName } from "./hive.js";
 import { log } from "./log.js";
+import { checkToolCall, toolLimitedText } from "./ratelimit.js";
 import { accountPosts, getComments, getPost } from "./posts.js";
 import { registerChainTools } from "./tools-chain.js";
 import { HELP_SCOPE, registerHelpTools } from "./tools-help.js";
@@ -136,15 +137,37 @@ export const SIGNED_IN_TOOLS: ReadonlySet<string> = new Set([
 ]);
 
 /**
+ * Tools that read wide ranges or long account histories. Besides the normal
+ * limits they count against the smaller heavy limits (TOOL_RATE_HEAVY_*).
+ */
+export const HEAVY_TOOLS: ReadonlySet<string> = new Set([
+  "hive_operations",
+  "hive_chain_stats",
+  "account_activity",
+  "account_wallet",
+  "account_follows",
+  "accounts_overview",
+  "onboarded_accounts",
+  "community_activity",
+  "community_subscribers",
+  "proposal_voters",
+  "witness_voters",
+  "video_comments",
+  "creator_rankings",
+  "creator_stats",
+]);
+
+/**
  * loginUrl: the /mcp/login endpoint (token required up front).
  * directory: the /mcp/directory endpoint for app directories. It leaves out
  * prepare_transfer, because the Claude and ChatGPT directories do not accept
  * connectors that move money or crypto, even as a prepared sign link.
+ * clientIp: the caller's address, for the per-address tool call limits.
  */
 /** On /mcp this sits in the prepare_comment description; the directory version keeps it here. */
 const DRAFT_FIRST = " If you drafted a comment, show the draft to the user and get their OK before preparing it.";
 
-export function buildServer(opts: { loginUrl: boolean; directory?: boolean }): McpServer {
+export function buildServer(opts: { loginUrl: boolean; directory?: boolean; clientIp?: string }): McpServer {
   const transfers = !opts.directory;
   const prepareWhat = transfers ? "a HIVE/HBD transfer, an upvote or comment on any Hive post, or a follow" : "an upvote or comment on any Hive post, or a follow";
   const prepareNever = transfers ? "a transfer, vote, comment or follow" : "a vote, comment or follow";
@@ -182,6 +205,11 @@ export function buildServer(opts: { loginUrl: boolean; directory?: boolean }): M
     <A,>(name: string, fn: (args: A, extra: Extra) => Promise<CallToolResult>) =>
     async (args: A, extra: Extra): Promise<CallToolResult> => {
       const t = Date.now();
+      const limited = checkToolCall(HEAVY_TOOLS.has(name), { account: userOf(extra), ip: opts.clientIp ?? null });
+      if (limited) {
+        log.warn("rate limited", { tool: name, account: userOf(extra), scope: limited.scope, heavy: limited.heavy });
+        return errorResult(toolLimitedText(limited));
+      }
       try {
         const r = await fn(args, extra);
         log.info("tool", { tool: name, account: userOf(extra), ms: Date.now() - t, error: !!r.isError });
