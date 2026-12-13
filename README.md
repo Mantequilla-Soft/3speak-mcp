@@ -307,7 +307,8 @@ live data changes.
 ├── deploy/                  # systemd units, nginx vhost, install/update/sync scripts, DEPLOY.md
 ├── test/flow.test.mjs       # end-to-end suite
 ├── test/security.test.mjs   # redirect URI rules and untrusted-text fences (no network)
-├── test/ratelimit.test.mjs  # tool call limits (no network)
+├── test/ratelimit.test.mjs  # tool call limits and client addresses (no network)
+├── test/cimd.test.mjs       # client ID metadata document fetches (no network)
 └── .env.example             # configuration template
 ```
 
@@ -331,8 +332,11 @@ live data changes.
   the user then has to sign.
 - **A leaked database does not leak sessions.** Tokens are stored as HMAC hashes keyed
   with `TOKEN_PEPPER`. Set it to a long random value and keep it out of backups.
-- **Client ID metadata fetches are guarded against SSRF**: https only, public addresses
-  only, small bodies, short timeout, no redirects.
+- **Client ID metadata documents are fetched narrowly**: https on the default port only;
+  the host must resolve to public addresses only, checked inside the connection's own
+  DNS lookup so the checked address is the one connected to; no redirects; status 200
+  with a JSON content type; at most 32 KiB in 5 seconds. Results are cached (10 minutes,
+  failures 1 minute), one fetch per URL at a time and only a few fetches at once.
 - **OAuth clients can only return to real addresses**: `https`, `http` on localhost /
   127.0.0.1 / [::1], or an app scheme such as `cursor://` or `vscode://`. Schemes a
   browser runs or that read local content are refused, as are fragments, credentials,
