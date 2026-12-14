@@ -1,0 +1,49 @@
+name: CI
+
+# On every pull request and every push to master. The server deploys master only
+# after the ci-ok check of that exact commit passed (deploy/autodeploy.sh). No
+# secrets here; the flow tests read live data from public Hive nodes.
+on:
+  pull_request:
+  push:
+    branches: [master]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci --no-audit --no-fund
+      # Builds (tsc + web bundle), then runs test/*.test.mjs.
+      - run: npm test
+
+  # The deploy scripts: syntax, shellcheck, and the auto-deployer and its installer
+  # in a sandbox (stubs for GitHub, npm, systemd; nothing is installed).
+  deploy-scripts:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - run: for f in deploy/*.sh; do bash -n "$f"; done
+      - run: shellcheck --severity=warning deploy/*.sh
+      - run: bash deploy/test-autodeploy.sh
+
+  # The one check the auto-deployer waits for.
+  ci-ok:
+    needs: [test, deploy-scripts]
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo "All CI jobs passed"
