@@ -163,11 +163,34 @@ test("prepare_* validation", async () => {
   assert.match(text(keyComment), /private key/);
   const noPost = await call(t, "prepare_comment", { author: "tibfox", permlink: "no-such-post-xyz", body: "hi" });
   assert.match(text(noPost), /No Hive post or comment/);
-  const broke = await call(t, "prepare_transfer", { to: "threespeak", amount: "0.001", asset: "HIVE" });
-  assert.match(text(broke), /has only 0\.000 HIVE/);
+  // One unit more than the account holds right now (it changes over time), in an
+  // asset where that stays under the transfer cap.
+  const bal = await liquid(USER);
+  const asset = bal.HIVE + 0.001 <= 1000 ? "HIVE" : bal.HBD + 0.001 <= 100 ? "HBD" : null;
+  if (asset) {
+    const broke = await call(t, "prepare_transfer", { to: "threespeak", amount: (bal[asset] + 0.001).toFixed(3), asset });
+    assert.match(text(broke), new RegExp(`has only ${bal[asset].toFixed(3).replace(".", "\\.")} ${asset} liquid`));
+  }
   const self = await call(t, "prepare_follow", { username: "tibfox" });
   assert.match(text(self), /yourself/);
 });
+
+// Liquid HIVE and HBD of an account, read live from a public node.
+async function liquid(account) {
+  for (const node of ["https://api.hive.blog", "https://api.deathwing.me", "https://api.openhive.network"]) {
+    try {
+      const r = await fetch(node, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ jsonrpc: "2.0", method: "condenser_api.get_accounts", params: [[account]], id: 1 }),
+        signal: AbortSignal.timeout(10_000),
+      });
+      const [a] = (await r.json()).result;
+      return { HIVE: parseFloat(a.balance), HBD: parseFloat(a.hbd_balance) };
+    } catch {}
+  }
+  throw new Error("no Hive node answered");
+}
 
 let actionId;
 test("prepare_transfer -> sign page -> action_status", async () => {

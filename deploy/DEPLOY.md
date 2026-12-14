@@ -58,12 +58,54 @@ that entry if the list is edited again.
 
 ## 4. Updates
 
+With the auto-deploy (section 5) on, merging a pull request into `master` deploys it:
+within a few minutes of its `ci-ok` check passing.
+
+By hand, and as the fallback:
+
 ```bash
-cd /path/to/3speak-mcp                         # edit, test, commit
-sudo deploy/update.sh                          # sync, npm ci, build, restart
+cd /path/to/3speak-mcp                         # git pull (or edit, test, commit)
+sudo deploy/update.sh                          # sync, npm ci, build, restart, wait for /health
 ```
 
+`update.sh` and the auto-deploy share a lock, so they never run at the same time.
 Pending actions are in SQLite, so restarts do not drop them.
+
+## 5. Auto-deploy
+
+A timer on this box checks GitHub every 2 minutes. When `master` has a new commit and
+that commit's `ci-ok` check passed, it fast-forwards the checkout, copies it to
+`/srv/3speak-mcp` (like `sync.sh`), builds it as `mcp`, restarts the service and waits
+for `/health`. If the build or the health check fails, it deploys the previous commit
+again and does not retry the failed one (the next merge does). It pulls over HTTPS
+from the public repo: no SSH key or secret on GitHub, nothing to open on this box.
+
+What runs as root is a fixed copy, `/usr/local/sbin/3speak-mcp-autodeploy`, so a merged
+change cannot change it; git runs as the owner of the checkout and npm as `mcp`.
+Changed systemd units in `deploy/` are not installed by it: the deploy goes ahead and
+the log (and Discord, when `DISCORD_WEBHOOK_URL` is set) says which ones to install
+by hand.
+
+Install, once, as root from a clean checkout on `master` that is used only for
+deploying (the auto-deploy refuses to touch a checkout with local edits or commits):
+
+```bash
+cd /path/to/3speak-mcp
+sudo deploy/install-autodeploy.sh              # or: sudo deploy/install-autodeploy.sh /path/to/checkout
+```
+
+It installs the copy, the service and the timer, writes
+`/etc/default/3speak-mcp-autodeploy` (`REPO_DIR` and commented defaults, no secrets;
+kept on later runs), runs one read-only check and enables the timer. Run it again
+whenever `deploy/autodeploy.sh` or its units change: the log says so.
+
+```bash
+journalctl -u 3speak-mcp-autodeploy -f                # what it does
+sudo 3speak-mcp-autodeploy --check                    # checkout, origin, CI, units, what happens next
+sudo systemctl stop 3speak-mcp-autodeploy.timer       # pause (start it again to resume)
+```
+
+`jq`, `rsync`, `curl` and `flock` must be installed (the installer checks).
 
 ## Ops
 

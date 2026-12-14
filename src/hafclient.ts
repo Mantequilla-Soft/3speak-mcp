@@ -66,9 +66,24 @@ export async function opTypeIds(names: string[]): Promise<number[]> {
   });
 }
 
-/** Block number at a time, from the head block and 3 s blocks (exact to a few blocks). */
+/**
+ * Block number at a time. HAF looks the time up itself (global-state takes a
+ * timestamp). Counting back from the head block in 3 s steps is only the fallback,
+ * and the answer for the last few minutes: missed blocks make that count drift, by
+ * hours for a date a few months back.
+ */
 export async function blockAt(t: Date): Promise<number> {
   const head = await haf<number>("/hafah-api/headblock", 3000);
+  if (t.getTime() < Date.now() - 10 * 60_000) {
+    try {
+      const ts = t.toISOString().slice(0, 19).replace("T", " ");
+      // A past time always maps to the same block, so the answer keeps for a day.
+      const g = await haf<{ block_num?: number }>(`/hafah-api/global-state?block-num=${encodeURIComponent(ts)}`, 86_400_000);
+      if (typeof g?.block_num === "number" && Number.isInteger(g.block_num) && g.block_num > 0) return Math.min(head, g.block_num);
+    } catch {
+      // Count back from the head block instead.
+    }
+  }
   const hdr = await haf<{ timestamp: string }>(`/hafah-api/blocks/${head}/header`, 3000);
   const headMs = Date.parse(hdr.timestamp + "Z");
   return Math.max(1, Math.min(head, head - Math.round((headMs - t.getTime()) / 3000)));

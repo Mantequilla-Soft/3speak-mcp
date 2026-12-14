@@ -2,6 +2,7 @@
 # Copies the source tree to /srv/3speak-mcp and builds it as the mcp user.
 # Excluded paths (.env, data/, node_modules, npm cache) are never touched:
 # rsync --delete does not delete excluded files. Run as root.
+# deploy/autodeploy.sh copies the same way: keep the excludes in step with it.
 set -euo pipefail
 SRC="$(cd "$(dirname "$0")/.." && pwd)"
 APP=/srv/3speak-mcp

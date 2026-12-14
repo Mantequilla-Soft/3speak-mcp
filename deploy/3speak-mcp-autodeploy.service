@@ -1,0 +1,11 @@
+[Unit]
+Description=Auto-deploy the 3Speak MCP server from GitHub master
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+# Settings come from /etc/default/3speak-mcp-autodeploy, read by the script.
+ExecStart=/usr/local/sbin/3speak-mcp-autodeploy
+StateDirectory=3speak-mcp-autodeploy
+TimeoutStartSec=20min

@@ -201,7 +201,7 @@ mkdir -p data && node scripts/build-knowledge.mjs ../new-3speak-tv knowledge/gui
 ```
 
 For a production install (service user, systemd units, nginx, TLS, daily backups, health
-alerts) see [deploy/DEPLOY.md](deploy/DEPLOY.md).
+alerts, auto-deploy from `master`) see [deploy/DEPLOY.md](deploy/DEPLOY.md).
 
 ## Configuration
 
@@ -275,6 +275,10 @@ signature recovery itself has its own test with a real key pair. Tests marked "(
 and the smoke script call the real checker and Hive nodes, so they can fail when the
 live data changes.
 
+CI ([.github/workflows/ci.yml](.github/workflows/ci.yml)) runs `npm test` and the deploy
+script tests (`bash deploy/test-autodeploy.sh`, a sandbox with stubs) on every pull
+request and every push to `master`. Its `ci-ok` check gates the auto-deploy.
+
 ## Repository layout
 
 ```
@@ -304,11 +308,12 @@ live data changes.
 ├── web/                     # browser code: login, sign and widget pages, styles, logo
 ├── knowledge/guides/        # hand-written how-to guides for help_3speak
 ├── scripts/                 # build-web, build-knowledge, smoke, backup, healthcheck
-├── deploy/                  # systemd units, nginx vhost, install/update/sync scripts, DEPLOY.md
+├── deploy/                  # systemd units, nginx vhost, install/update/sync and auto-deploy scripts, DEPLOY.md
 ├── test/flow.test.mjs       # end-to-end suite
 ├── test/security.test.mjs   # redirect URI rules and untrusted-text fences (no network)
 ├── test/ratelimit.test.mjs  # tool call limits and client addresses (no network)
 ├── test/cimd.test.mjs       # client ID metadata document fetches (no network)
+├── test/hafclient.test.mjs  # time to block lookups (no network)
 └── .env.example             # configuration template
 ```
 
