@@ -17,6 +17,21 @@ function list(name: string, def: string[]): string[] {
   return v.split(",").map((s) => s.trim()).filter(Boolean);
 }
 
+/**
+ * Express "trust proxy": the reverse proxies in front of this server whose
+ * X-Forwarded-For is believed. Addresses, CIDR ranges or the names loopback,
+ * linklocal, uniquelocal, comma separated; a number = that many hops; empty,
+ * "false" or "none" = no proxy (the socket address is the client). "true"
+ * would let any client choose its own address, so it is refused.
+ */
+export function parseTrustProxy(value: string | undefined): string | number | false {
+  const v = (value ?? "loopback").trim();
+  if (v === "" || v === "false" || v === "none") return false;
+  if (/^\d+$/.test(v)) return Number(v);
+  if (v === "true" || v === "*") throw new Error("TRUST_PROXY=true would let any client choose its address: list the proxy addresses instead (default loopback)");
+  return v;
+}
+
 const pkg = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")) as { version: string };
 
 const publicUrl = (process.env.PUBLIC_URL || "http://localhost:4100").replace(/\/+$/, "");
@@ -26,6 +41,12 @@ export const config = {
   port: num("PORT", 4100),
   host: process.env.HOST || "127.0.0.1",
   publicUrl,
+  // Proxies in front of this server (nginx on the same box by default).
+  trustProxy: parseTrustProxy(process.env.TRUST_PROXY),
+  // Cloudflare's edge ranges (https://www.cloudflare.com/ips/). CF-Connecting-IP
+  // is used as the client address only when the request came from one of them.
+  // Empty = CF-Connecting-IP is ignored.
+  cloudflareIps: list("CLOUDFLARE_IPS", []),
   dbPath: process.env.DB_PATH || "./data/mcp.sqlite",
   // Help knowledge base, rebuilt by deploy/knowledge-sync.sh (see src/knowledge.ts).
   knowledgePath: process.env.KNOWLEDGE_PATH || "./data/knowledge.json",
@@ -56,6 +77,19 @@ export const config = {
 
   httpTimeoutMs: 8000,
   cacheTtlMs: num("CACHE_TTL_MS", 60_000),
+
+  // Tool calls allowed per window, per signed-in Hive account and per client
+  // address (0 = no limit). Heavy tools (wide scans, account histories) also
+  // count against the smaller heavy limits. AI apps that call from their own
+  // servers share a few addresses among all their users: keep the address
+  // limits well above the account limits.
+  toolRate: {
+    windowSeconds: num("TOOL_RATE_WINDOW_SECONDS", 60),
+    account: num("TOOL_RATE_ACCOUNT", 60),
+    ip: num("TOOL_RATE_IP", 300),
+    heavyAccount: num("TOOL_RATE_HEAVY_ACCOUNT", 15),
+    heavyIp: num("TOOL_RATE_HEAVY_IP", 60),
+  },
 };
 
 export const isProd = process.env.NODE_ENV === "production";

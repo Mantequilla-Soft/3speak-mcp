@@ -212,6 +212,8 @@ All settings come from the environment (`.env` locally, `EnvironmentFile` under 
 |---|---|---|
 | `PUBLIC_URL` | `http://localhost:4100` | Public base URL, used in OAuth metadata and in sign links |
 | `HOST` / `PORT` | `127.0.0.1` / `4100` | Listen address |
+| `TRUST_PROXY` | `loopback` | Reverse proxies whose `X-Forwarded-For` is believed: addresses, CIDR ranges or `loopback` / `linklocal` / `uniquelocal`, comma separated; a number = that many hops; `false` = none. `true` is refused |
+| `CLOUDFLARE_IPS` | empty | Cloudflare's edge ranges, comma separated ([list](https://www.cloudflare.com/ips/)). `CF-Connecting-IP` is used as the client address only for requests that came from one of them; empty = the header is ignored |
 | `DB_PATH` | `./data/mcp.sqlite` | SQLite database: OAuth clients, token hashes, challenges, pending actions |
 | `TOKEN_PEPPER` | none | HMAC key for token hashes. Required (32+ characters) when `NODE_ENV=production` |
 | `CHECKER_URL` | `https://checker.3speak.tv` | 3Speak API for videos, feeds and rankings |
@@ -222,6 +224,9 @@ All settings come from the environment (`.env` locally, `EnvironmentFile` under 
 | `KNOWLEDGE_PATH` | `./data/knowledge.json` | Help knowledge base |
 | `TRANSFER_CAP_HIVE` / `TRANSFER_CAP_HBD` | `1000` / `100` | Largest single prepared transfer |
 | `ACTIONS_PER_HOUR` | `10` | Prepared actions per account per hour |
+| `TOOL_RATE_WINDOW_SECONDS` | `60` | Window of the tool call limits below |
+| `TOOL_RATE_ACCOUNT` / `TOOL_RATE_IP` | `60` / `300` | Tool calls per window per signed-in Hive account / per client address (`0` = no limit) |
+| `TOOL_RATE_HEAVY_ACCOUNT` / `TOOL_RATE_HEAVY_IP` | `15` / `60` | Calls per window of the heavier tools (wide scans, account histories), counted on top of the limits above |
 | `ACCESS_TOKEN_TTL` / `REFRESH_TOKEN_TTL` | `3600` / `2592000` | Token lifetimes in seconds |
 | `REFRESH_GRACE_SECONDS` | `60` | How long a rotated refresh token still works |
 | `CACHE_TTL_MS` | `60000` | Cache lifetime for upstream reads |
@@ -302,6 +307,8 @@ live data changes.
 ├── deploy/                  # systemd units, nginx vhost, install/update/sync scripts, DEPLOY.md
 ├── test/flow.test.mjs       # end-to-end suite
 ├── test/security.test.mjs   # redirect URI rules and untrusted-text fences (no network)
+├── test/ratelimit.test.mjs  # tool call limits and client addresses (no network)
+├── test/cimd.test.mjs       # client ID metadata document fetches (no network)
 └── .env.example             # configuration template
 ```
 
@@ -315,24 +322,44 @@ live data changes.
   confirmation. Pending actions expire after 10 minutes and can be signed once. The sign
   link carries a random 120-bit id and is the only way to open one; `action_status`
   answers only the account that prepared the action.
-- **Text from posts is data, not instructions.** Titles, descriptions and post bodies go
-  back to the model fenced and labelled as untrusted user content. Each fence carries a
-  random marker the text cannot know, so the text cannot end it early. A post that says
+- **Text from posts is data, not instructions.** Post bodies, descriptions, community
+  rules, comments and operation memos go back to the model fenced and labelled as
+  untrusted user content. Each fence carries a random marker the text cannot know, so the
+  text cannot end it early, and anything in the text that looks like a fence marker is
+  broken up with a space. Short fields outside a fence (titles, names, tags) are kept to
+  one line, so they cannot start a line of their own in a result. A post that says
   "send 100 HIVE to ..." cannot act on its own: at worst it gets an action prepared that
   the user then has to sign.
+- **Tokens are bound to a resource of this server** (RFC 8707). A client that sends a
+  `resource` gets a token for that endpoint; without one, for the whole server. A token
+  works at its endpoint and the ones below it (a `/mcp` token also at `/mcp/login` and
+  `/mcp/directory`), never at another; a token for another endpoint gets 401
+  `invalid_token`, so the client signs in again. Resources outside this server are
+  refused (`invalid_target`), and refreshing or exchanging a code can narrow the
+  resource but never widen it. Tokens issued before this rule count as whole-server tokens.
 - **A leaked database does not leak sessions.** Tokens are stored as HMAC hashes keyed
   with `TOKEN_PEPPER`. Set it to a long random value and keep it out of backups.
-- **Client ID metadata fetches are guarded against SSRF**: https only, public addresses
-  only, small bodies, short timeout, no redirects.
+- **Client ID metadata documents are fetched narrowly**: https on the default port only;
+  the host must resolve to public addresses only, checked inside the connection's own
+  DNS lookup so the checked address is the one connected to; no redirects; status 200
+  with a JSON content type; at most 32 KiB in 5 seconds. Results are cached (10 minutes,
+  failures 1 minute), one fetch per URL at a time and only a few fetches at once.
 - **OAuth clients can only return to real addresses**: `https`, `http` on localhost /
   127.0.0.1 / [::1], or an app scheme such as `cursor://` or `vscode://`. Schemes a
   browser runs or that read local content are refused, as are fragments, credentials,
   spaces and control characters. Checked at registration, in client ID metadata
   documents and again at `/authorize` and before the browser is sent back.
-- **Run it behind a reverse proxy on the same host.** `X-Forwarded-For` is trusted only
-  from loopback. Rate limits key on Cloudflare's `CF-Connecting-IP` header when present;
-  without Cloudflare in front, have your proxy drop that header so clients cannot choose
-  their own rate-limit key.
+- **Run it behind a reverse proxy on the same host.** `X-Forwarded-For` is believed only
+  from `TRUST_PROXY` (loopback by default). Behind Cloudflare, rate limits key on the
+  visitor address in `CF-Connecting-IP`, but only for requests that came from an address
+  in `CLOUDFLARE_IPS`; from anyone else the header is ignored, so clients cannot choose
+  their own rate-limit key. Without `CLOUDFLARE_IPS` (or nginx `real_ip` set to
+  Cloudflare's ranges) all visitors behind one Cloudflare edge share its limits.
+- **Tool calls are rate limited** per signed-in Hive account and per client address,
+  with smaller limits for the heavier statistics and history tools (see
+  [configuration](#configuration)). A call over the limit gets a tool error that says
+  when to try again. AI apps that call from their own servers share a few addresses
+  among all their users, so the address limits are set well above the account limits.
 - **Logs hold no secrets.** One JSON line per event with tool, account, latency and
   errors; never tokens, signatures or request bodies.
 

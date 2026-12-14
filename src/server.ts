@@ -9,17 +9,18 @@ import { sweep } from "./db.js";
 import { nodeStatus } from "./hive.js";
 import { log } from "./log.js";
 import { loginRouter } from "./auth/login.js";
-import { provider, SCOPES } from "./auth/provider.js";
+import { provider, resourceCovers, resourceOf, SCOPES } from "./auth/provider.js";
 import { esc, page, pageCsp } from "./pages.js";
-import { rateLimitKey } from "./ratelimit.js";
+import { clientIp, rateLimitKey } from "./ratelimit.js";
 import { signRouter } from "./sign.js";
 import { buildServer, SIGNED_IN_TOOLS } from "./tools.js";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const app = express();
 app.disable("x-powered-by");
-// nginx on the same box sets X-Forwarded-For
-app.set("trust proxy", "loopback");
+// X-Forwarded-For is believed only from these proxies (nginx on the same box by
+// default); see clientIp() in ratelimit.ts for CF-Connecting-IP.
+app.set("trust proxy", config.trustProxy);
 
 const issuerUrl = new URL(config.publicUrl + "/");
 const resourceUrl = (path: string) => config.publicUrl + path;
@@ -99,7 +100,13 @@ type AuthedRequest = Request & { auth?: AuthInfo };
 const wwwAuth = (path: string, extra = "") =>
   `Bearer resource_metadata="${config.publicUrl}/.well-known/oauth-protected-resource${path}"${extra}`;
 
+/**
+ * Bearer token check. A token must be bound to this endpoint's resource (or one
+ * above it, see provider.ts); a token for another resource gets 401
+ * invalid_token, so the client signs in again for this one.
+ */
 function auth(required: boolean, path: string) {
+  const resource = resourceOf(path);
   return async (req: AuthedRequest, res: Response, next: NextFunction) => {
     const h = req.headers.authorization;
     if (!h) {
@@ -110,7 +117,13 @@ function auth(required: boolean, path: string) {
     const m = h.match(/^Bearer\s+(\S+)$/i);
     try {
       if (!m) throw new Error("bad header");
-      req.auth = await provider.verifyAccessToken(m[1]);
+      const info = await provider.verifyAccessToken(m[1]);
+      if (!resourceCovers(info.resource?.href, resource)) {
+        log.info("token for another resource refused", { client_id: info.clientId, path });
+        res.setHeader("WWW-Authenticate", wwwAuth(path, ', error="invalid_token", error_description="The access token was issued for another resource"'));
+        return void res.status(401).json({ error: "invalid_token", error_description: "The access token was issued for another resource" });
+      }
+      req.auth = info;
       next();
     } catch {
       res.setHeader("WWW-Authenticate", wwwAuth(path, ', error="invalid_token", error_description="The access token is invalid or expired"'));
@@ -151,7 +164,7 @@ function mcpHandler(opts: { loginUrl: boolean; directory?: boolean }) {
       res.setHeader("Allow", "POST");
       return void res.status(405).json({ jsonrpc: "2.0", error: { code: -32000, message: "Method not allowed" }, id: null });
     }
-    const server = buildServer(opts);
+    const server = buildServer({ ...opts, clientIp: clientIp(req) });
     const transport = new StreamableHTTPServerTransport({
       sessionIdGenerator: undefined,
       enableJsonResponse: true,
